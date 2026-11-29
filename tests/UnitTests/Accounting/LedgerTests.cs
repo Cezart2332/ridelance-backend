@@ -8,7 +8,6 @@ using Application.Accounting.Documents;
 using Application.Accounting.Declarations;
 using Application.Accounting.Ledger;
 using Application.Accounting.Registers;
-using Application.Invoicing;
 using Domain.Accounting;
 using Domain.Banking;
 using Domain.Documents;
@@ -40,7 +39,6 @@ public sealed partial class LedgerTests : IDisposable
     private readonly Guid _pfa = Guid.NewGuid();
     private readonly Guid _account = Guid.NewGuid();
     private readonly FakeReceipts _receipts = new();
-    private readonly FakeOblio _oblio = new();
     private readonly MemoryFiles _files = new();
     private readonly AccountingOptions _options = new();
 
@@ -607,30 +605,6 @@ public sealed partial class LedgerTests : IDisposable
     }
 
     [Fact]
-    public async Task Oblio_invoices_label_their_bank_payment_and_never_add_receipts_of_their_own()
-    {
-        _db.OblioIntegrations.Add(new OblioIntegration { Id = Guid.NewGuid(), UserId = _user, ClientId = "ion@x.ro", ClientSecretEncrypted = "secret", Cif = "12345674", IsConnected = true });
-        await _db.SaveChangesAsync();
-        Transaction(500m, "FIRMA CLIENT SRL", "OP factura", new DateOnly(2026, 10, 12));
-        _oblio.Invoices =
-        [
-            new OwnerInvoice("ION", "1", Day, null, "Firma Client SRL", "RO1", 500m, 500m, null, false),
-            new OwnerInvoice("ION", "2", Day, null, "Client Numerar", null, 150m, 150m, null, false),
-            new OwnerInvoice("ION", "3", Day, null, "Anulat", null, 90m, 90m, null, true),
-        ];
-
-        await Import();
-        IReadOnlyList<LedgerImportResult> again = await Import();
-
-        LedgerEntry bank = await _db.LedgerEntries.SingleAsync(e => e.Amount == 500m);
-        (bank.TransactionType, bank.DocumentLabel, bank.Status, bank.Source).ShouldBe((LedgerTransactionType.Income, "Factura ION 1", LedgerEntryStatus.AutoImported, LedgerSource.Bank));
-        // Factura fără plată în bancă nu intră în RJIP: registrul arată doar banii intrați efectiv.
-        (await _db.LedgerEntries.AnyAsync(e => e.Source == LedgerSource.Oblio)).ShouldBeFalse();
-        (await _db.LedgerEntries.CountAsync()).ShouldBe(1);
-        again.Sum(r => r.Created + r.Updated).ShouldBe(0);
-    }
-
-    [Fact]
     public async Task The_old_one_leu_oblio_receipts_are_voided_not_deleted_unless_someone_worked_on_them()
     {
         _db.PfaAccountingPeriods.Add(new PfaAccountingPeriod { Id = Guid.NewGuid(), PfaRegistrationId = _pfa, Period = "2026-09", Status = AccountingPeriodStatus.Closed });
@@ -953,7 +927,7 @@ public sealed partial class LedgerTests : IDisposable
         [
             new BankLedgerSource(_db),
             new PlatformLedgerSource(_db),
-            new OblioLedgerSource(_db, new OwnerOblioResolver(_db, new PlainSecrets()), _oblio),
+            new OblioLedgerSource(_db),
             new EFacturaLedgerSource(_db),
         ];
         return (await new RunLedgerImportCommandHandler(_db, sources, Options.Create(_options))
@@ -1131,25 +1105,6 @@ public sealed partial class LedgerTests : IDisposable
 
         public Task<Result<ZReportReading>> ReadZReportAsync(ReceiptExtractionRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(Z is null ? Result.Failure<ZReportReading>(Error.Failure("Ai.RequestFailed", "x")) : Result.Success(Z));
-    }
-
-    private sealed class FakeOblio : IOwnerInvoicingService
-    {
-        public IReadOnlyList<OwnerInvoice> Invoices { get; set; } = [];
-
-        public Task<IReadOnlyList<OwnerInvoice>> ListInvoicesAsync(OwnerOblioCredentials credentials, DateOnly from, DateOnly to, CancellationToken cancellationToken = default) =>
-            Task.FromResult(Invoices);
-
-        public Task<OblioConnectionInfo> TestConnectionAsync(OwnerOblioCredentials credentials, CancellationToken cancellationToken = default) => throw new NotSupportedException();
-
-        public Task CollectAsync(OwnerOblioCredentials credentials, string seriesName, string number, decimal amountLei, string paymentMethod, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public Task<OwnerInvoice> CreateInvoiceAsync(OwnerOblioCredentials credentials, NewOwnerInvoice invoice, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
-
-        public Task CancelAsync(OwnerOblioCredentials credentials, string seriesName, string number, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
     }
 
     private sealed class FixedUser(Guid id) : IUserContext

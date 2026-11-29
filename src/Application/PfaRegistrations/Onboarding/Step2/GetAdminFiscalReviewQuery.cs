@@ -31,7 +31,7 @@ public sealed record AdminFiscalReviewResponse(
     string? DeclaredIban);
 
 /// <summary>
-/// Pasul 3 văzut din admin: răspunsul la TVA, banca legată și contul Oblio.
+/// Pasul 3 văzut din admin: răspunsul la TVA și banca legată.
 ///
 /// Există fiindcă pasul ăsta aproape n-are documente. TVA-ul „Nu" nu produce niciun act, banca vine
 /// prin open banking, iar pachetul de semnături circulă pe email — deci în admin pasul arăta

@@ -4,7 +4,6 @@ using Application.Abstractions.Data;
 using Application.Accounting.Contracts;
 using Application.Accounting.Documents;
 using Application.Abstractions.Services;
-using Application.Invoicing;
 using Domain.Accounting;
 using Domain.Banking;
 using Microsoft.EntityFrameworkCore;
@@ -528,15 +527,13 @@ internal sealed class PlatformLedgerSource(IApplicationDbContext db) : ILedgerSo
 }
 
 /// <summary>
-/// Oblio: facturile emise de PFA și încasate. RJIP-ul arată doar banii intrați efectiv — prin bancă
-/// (open banking), prin platforme sau în numerar, prin rapoartele Z —, nu facturile. O factură doar
-/// își pune numărul pe încasarea bancară care o plătește (aceeași sumă, după emitere).
+/// Oblio: nu mai importă nimic. Facturarea prin Oblio a fost scoasă — facturile curselor le emite
+/// Fonoa și vin din SPV, iar RJIP-ul arată oricum doar banii intrați, nu facturile.
 ///
-/// Fără plată bancară, factura nu mai intră deloc. Intra ca „încasare în numerar de verificat”: la
-/// ridesharing, facturile către pasageri nu sunt banii PFA-ului (venitul vine din decontul
-/// platformei), iar cu suma încasată citită greșit din Oblio fiecare factură aducea un leu fantomă.
+/// Rămâne curățenia de după versiunea veche: „încasările în numerar” de câte un leu, create din
+/// fiecare factură Oblio fără plată în bancă, se anulează la importul următor.
 /// </summary>
-internal sealed class OblioLedgerSource(IApplicationDbContext db, OwnerOblioResolver resolver, IOwnerInvoicingService invoicing) : ILedgerSource
+internal sealed class OblioLedgerSource(IApplicationDbContext db) : ILedgerSource
 {
     public int Order => 2;
 
@@ -545,72 +542,11 @@ internal sealed class OblioLedgerSource(IApplicationDbContext db, OwnerOblioReso
 
     public async Task<LedgerImportResult> ImportAsync(LedgerImportContext context, CancellationToken cancellationToken)
     {
-        // Înainte de credențiale: rândurile vechi se anulează și la un cont Oblio deconectat între timp.
         int removed = await VoidLegacyReceiptsAsync(context, cancellationToken);
-        IReadOnlyList<string> removedNotes = removed > 0
+        IReadOnlyList<string> notes = removed > 0
             ? [$"Am anulat în RJIP {removed} încasări create din facturi Oblio fără bani intrați."]
             : [];
-
-        Result<OwnerOblioCredentials> credentials = await resolver.ResolveAsync(context.UserId, cancellationToken);
-        if (credentials.IsFailure)
-        {
-            return new LedgerImportResult(LedgerSource.Oblio, 0, removed, removedNotes);
-        }
-
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        IReadOnlyList<OwnerInvoice> invoices;
-        try
-        {
-            DateOnly until = context.To is { } end && end < today ? end : today;
-            invoices = await invoicing.ListInvoicesAsync(credentials.Value, context.From ?? today.AddYears(-1), until, cancellationToken);
-        }
-        // Timeout-ul HttpClient vine ca TaskCanceledException (un OperationCanceledException), nu ca
-        // HttpRequestException: neprins aici, urca până în job și, de acolo, oprea aplicația.
-        catch (Exception exception) when (exception is HttpRequestException ||
-                                          exception is TaskCanceledException && !cancellationToken.IsCancellationRequested)
-        {
-            return new LedgerImportResult(LedgerSource.Oblio, 0, removed, ["Oblio nu a răspuns; facturile se importă la rularea următoare.", .. removedNotes]);
-        }
-
-        int updated = 0;
-        foreach (OwnerInvoice invoice in invoices.Where(i => !i.Canceled && i.CollectedLei > 0 && (context.To is not { } last || i.IssueDate <= last)))
-        {
-            string label = LedgerSupport.Cut($"Factura {invoice.SeriesName} {invoice.Number}", LedgerSupport.DocumentLabelLength);
-            string externalId = $"{context.PfaId:N}:{invoice.SeriesName}-{invoice.Number}";
-            bool known = await db.LedgerEntries.AnyAsync(
-                e => e.PfaRegistrationId == context.PfaId && (e.Source == LedgerSource.Oblio && e.ExternalId == externalId || e.DocumentLabel == label),
-                cancellationToken);
-            if (known)
-            {
-                continue;
-            }
-
-            DateOnly until = invoice.IssueDate.AddDays(context.Options.InvoiceMatchDays);
-            LedgerEntry? payment = await db.LedgerEntries
-                .Where(e => e.PfaRegistrationId == context.PfaId &&
-                            e.Source == LedgerSource.Bank &&
-                            e.BankTransactionId != null &&
-                            e.Amount >= invoice.CollectedLei - 0.01m && e.Amount <= invoice.CollectedLei + 0.01m &&
-                            e.Date >= invoice.IssueDate && e.Date <= until &&
-                            (e.TransactionType == LedgerTransactionType.Other || e.TransactionType == LedgerTransactionType.Income) &&
-                            !e.DocumentLabel.StartsWith("Factura ") &&
-                            (e.Status == LedgerEntryStatus.AutoImported || e.Status == LedgerEntryStatus.NeedsReview) &&
-                            !e.ClosedPeriodFlag)
-                .OrderBy(e => e.Date)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (payment is not null)
-            {
-                payment.TransactionType = LedgerTransactionType.Income;
-                payment.DocumentLabel = label;
-                payment.Counterparty ??= LedgerSupport.Cut(invoice.ClientName, LedgerSupport.CounterpartyLength);
-                payment.Description = LedgerSupport.Cut($"Încasare {label}, {invoice.ClientName}", LedgerSupport.DescriptionLength);
-                payment.Status = LedgerEntryStatus.AutoImported;
-                updated++;
-            }
-        }
-
-        return new LedgerImportResult(LedgerSource.Oblio, 0, updated + removed, removedNotes);
+        return new LedgerImportResult(LedgerSource.Oblio, 0, removed, notes);
     }
 
     /// <summary>

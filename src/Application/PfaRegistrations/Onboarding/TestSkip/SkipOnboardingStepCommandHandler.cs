@@ -26,7 +26,6 @@ internal sealed class SkipOnboardingStepCommandHandler(IApplicationDbContext con
             .Include(r => r.OnboardingSections)
             .Include(r => r.FiscalProfile)
             .Include(r => r.BankAccountDeclaration)
-            .Include(r => r.OblioAccount)
             // Fără pachetul de semnături și cererea de înființare, BuildSteps de mai jos derivă
             // pașii „fiscal" și „pfa" din navigații null: skipul ar recalcula mereu același pas.
             .Include(r => r.SignaturePacket)
@@ -146,16 +145,6 @@ internal sealed class SkipOnboardingStepCommandHandler(IApplicationDbContext con
         bank.Iban ??= "RO49AAAA1B31007593841234";
         bank.UpdatedAtUtc = now;
 
-        PfaOblioAccount oblio = registration.OblioAccount ?? AddOblio(registration, now);
-        oblio.AccountCreationConsent = true;
-        oblio.DataProcessingConsent = true;
-        oblio.EInvoiceConsent = true;
-        oblio.AutoInvoicingConsent = true;
-        oblio.RidelanceManagementConsent = true;
-        oblio.TermsAcceptedConsent = true;
-        oblio.IntegrationStatus = OblioIntegrationStatus.Active;
-        oblio.UpdatedAtUtc = now;
-
         // Pasul se închide doar cu pachetul de semnături finalizat (vezi FiscalStatusOf). Partea
         // asta o face adminul în realitate, deci skipul trebuie să o forțeze explicit — altfel
         // pasul rămâne InProgress și fiecare apel îl alege din nou.
@@ -233,19 +222,6 @@ internal sealed class SkipOnboardingStepCommandHandler(IApplicationDbContext con
         context.PfaBankAccountDeclarations.Add(bank);
         registration.BankAccountDeclaration = bank;
         return bank;
-    }
-
-    private PfaOblioAccount AddOblio(PfaRegistration registration, DateTime now)
-    {
-        var oblio = new PfaOblioAccount
-        {
-            Id = Guid.NewGuid(),
-            PfaRegistrationId = registration.Id,
-            CreatedAtUtc = now,
-        };
-        context.PfaOblioAccounts.Add(oblio);
-        registration.OblioAccount = oblio;
-        return oblio;
     }
 
     private OnboardingSignaturePacket AddSignaturePacket(PfaRegistration registration, DateTime now)

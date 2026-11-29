@@ -9,25 +9,14 @@ using Web.Api.Infrastructure;
 
 namespace Web.Api.Endpoints.PfaRegistrations;
 
-/// <summary>Pasul 2 — TVA, semnături, cont bancar, cont Oblio.</summary>
+/// <summary>Pasul 2 — TVA, semnături, cont bancar.</summary>
 internal sealed class OnboardingStep2 : IEndpoint
 {
     public sealed record VatRequest(string VatAnswer);
 
     public sealed record BankRequest(string? BankName, string Iban, Guid? ConfirmationDocumentId);
 
-    public sealed record OblioRequest(
-        string? AccountEmail,
-        bool AccountCreationConsent,
-        bool DataProcessingConsent,
-        bool EInvoiceConsent,
-        bool AutoInvoicingConsent,
-        bool RidelanceManagementConsent,
-        bool TermsAcceptedConsent);
-
     public sealed record BankVerifyRequest(string Status, string? AdminNote);
-
-    public sealed record OblioAdvanceRequest(string IntegrationStatus, string? AdminNote);
 
     public sealed record SignatureRequest(string Provider, string Status, string? ProviderReference, string? AdminNote);
 
@@ -98,30 +87,6 @@ internal sealed class OnboardingStep2 : IEndpoint
         .RequireAuthorization()
         .WithTags(Tags.PfaRegistrations);
 
-        // 2.4 — cont Oblio (consimțăminte)
-        app.MapPost("onboarding/step2/oblio", async (
-            OblioRequest request,
-            IUserContext userContext,
-            ICommandHandler<AcceptOblioConsentsCommand, Step2OblioDto> handler,
-            CancellationToken cancellationToken) =>
-        {
-            var command = new AcceptOblioConsentsCommand(
-                userContext.UserId,
-                request.AccountEmail,
-                request.AccountCreationConsent,
-                request.DataProcessingConsent,
-                request.EInvoiceConsent,
-                request.AutoInvoicingConsent,
-                request.RidelanceManagementConsent,
-                request.TermsAcceptedConsent);
-
-            Result<Step2OblioDto> result = await handler.Handle(command, cancellationToken);
-
-            return result.Match(Results.Ok, CustomResults.Problem);
-        })
-        .RequireAuthorization()
-        .WithTags(Tags.PfaRegistrations);
-
         // 2.5 — șoferul își declară partea terminată; de aici pasul e al adminului (RL-02).
         app.MapPost("onboarding/step2/submit-for-review", async (
             IUserContext userContext,
@@ -157,26 +122,6 @@ internal sealed class OnboardingStep2 : IEndpoint
         .HasPermission("pfa:manage")
         .WithTags(Tags.PfaRegistrations);
 
-        app.MapPut("pfa-registrations/{id:guid}/step2/oblio", async (
-            Guid id,
-            OblioAdvanceRequest request,
-            ICommandHandler<AdvanceOblioIntegrationCommand> handler,
-            CancellationToken cancellationToken) =>
-        {
-            if (!Enum.TryParse(request.IntegrationStatus, ignoreCase: true, out OblioIntegrationStatus status) || !Enum.IsDefined(status))
-            {
-                return Results.BadRequest("Invalid Oblio status.");
-            }
-
-            Result result = await handler.Handle(
-                new AdvanceOblioIntegrationCommand(id, status, request.AdminNote), cancellationToken);
-
-            return result.Match(Results.NoContent, CustomResults.Problem);
-        })
-        .RequireAuthorization()
-        .HasPermission("pfa:manage")
-        .WithTags(Tags.PfaRegistrations);
-
         app.MapPut("pfa-registrations/{id:guid}/step2/signature", async (
             Guid id,
             SignatureRequest request,
@@ -199,7 +144,7 @@ internal sealed class OnboardingStep2 : IEndpoint
         .HasPermission("pfa:manage")
         .WithTags(Tags.PfaRegistrations);
 
-        // Ce a făcut clientul la pasul 3 — TVA, banca legată, Oblio — ca adminul să vadă ce validează.
+        // Ce a făcut clientul la pasul 3 — TVA și banca legată — ca adminul să vadă ce validează.
         app.MapGet("admin/onboarding/{id:guid}/steps/fiscal", async (
             Guid id,
             IQueryHandler<GetAdminFiscalReviewQuery, AdminFiscalReviewResponse> handler,

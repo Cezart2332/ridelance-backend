@@ -29,7 +29,7 @@ public sealed record FleetOnboardingInput(
 public sealed record FleetOnboardingResponse(
     FleetOnboarding Progress, bool DashboardAllowed, string Email, string? Phone,
     bool EmailVerified, bool PhoneVerified, string FirstName, string LastName,
-    bool BankConnected, bool OblioConnected, long AmountDueBani, long RegularAmountBani,
+    bool BankConnected, long AmountDueBani, long RegularAmountBani,
     long MonthlyAmountBani, long AnnualAmountBani, bool LegacyAccount,
     bool ContactVerificationRequired = false);
 
@@ -37,6 +37,11 @@ public sealed class FleetOnboardingService(
     IApplicationDbContext context, IUserContext userContext,
     ICompanyLookupService lookup, IStripeService stripe, IConfiguration configuration)
 {
+    private const int BankStep = 4;
+
+    /// <summary>Fostul pas de conectare Oblio. Nu mai cere nimic.</summary>
+    private const int OblioStep = 5;
+
     private static readonly HashSet<string> Positions = ["Administrator", "Asociat", "Manager flotă", "Manager operațional", "Angajat", "Altă funcție"];
     private static readonly HashSet<string> Platforms = ["Uber", "Bolt", "Blue", "BlackCab", "Altele", "Niciuna"];
 
@@ -114,7 +119,10 @@ public sealed class FleetOnboardingService(
             return Failure("Configurarea este deja finalizată.");
         }
 
-        if (input.Step < 1 || input.Step > 7 || input.Step > progress.CompletedStep + 1)
+        // Cine s-a oprit după bancă, înainte să existe regula de mai jos, are pasul 4: Oblio nu mai
+        // e de făcut, deci poate merge direct la abonament.
+        int completed = progress.CompletedStep == BankStep ? OblioStep : progress.CompletedStep;
+        if (input.Step < 1 || input.Step > 7 || input.Step > completed + 1)
         {
             return Failure("Completează mai întâi pasul anterior.");
         }
@@ -210,14 +218,11 @@ public sealed class FleetOnboardingService(
 
                 progress.BankDeferred = input.Deferred;
                 progress.BcrRequested = input.BcrRequested;
+                // Pasul 5 era conectarea Oblio, scoasă odată cu facturarea prin Oblio: se socotește
+                // făcut odată cu banca, ca numerele pașilor salvați să rămână aceleași.
+                progress.CompletedStep = Math.Max(progress.CompletedStep, OblioStep);
                 break;
-            case 5:
-                if (!input.Deferred && !await OblioConnectedAsync(user, ct))
-                {
-                    return Failure("Conectează Oblio pentru firma confirmată sau alege configurarea mai târziu.");
-                }
-
-                progress.OblioDeferred = input.Deferred;
+            case OblioStep:
                 break;
             case 6:
                 if (!Enum.TryParse(input.Cycle, out SubscriptionBillingCycle cycle) || !Enum.IsDefined(cycle))
@@ -327,13 +332,6 @@ public sealed class FleetOnboardingService(
     private Task<bool> BankConnectedAsync(Guid userId, CancellationToken ct) =>
         context.BankConnections.AnyAsync(b => b.UserId == userId && b.Status == Domain.Banking.BankConnectionStatus.Linked, ct);
 
-    private async Task<bool> OblioConnectedAsync(User user, CancellationToken ct)
-    {
-        string? cif = await context.OblioIntegrations.Where(o => o.UserId == user.Id && o.IsConnected).Select(o => o.Cif).FirstOrDefaultAsync(ct);
-        string normalized = new((cif ?? string.Empty).Where(char.IsAsciiDigit).ToArray());
-        return normalized == user.FleetOnboarding.Company?.Cui;
-    }
-
     private async Task<FleetOnboardingResponse> ResponseAsync(User user, CancellationToken ct)
     {
         bool active = await context.UserSubscriptions.AnyAsync(s => s.UserId == user.Id && s.Plan == SubscriptionPlan.Fleet
@@ -342,7 +340,6 @@ public sealed class FleetOnboardingService(
         return new(p, !user.FleetOnboardingRequired || p.CompletedAtUtc is not null && active,
             user.Email, user.PhoneNumber, user.IsEmailVerified, user.IsPhoneVerified,
             user.FirstName, user.LastName, await BankConnectedAsync(user.Id, ct),
-            p.Company is not null && await OblioConnectedAsync(user, ct),
             FleetPricing.AmountDue(p.Cycle, p.BcrEligibleAtUtc is not null && p.CompletedAtUtc is null),
             FleetPricing.AmountDue(p.Cycle, false),
             FleetPricing.AmountDue(SubscriptionBillingCycle.Monthly, p.BcrEligibleAtUtc is not null && p.CompletedAtUtc is null),

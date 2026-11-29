@@ -19,3 +19,18 @@ public interface ICompanyLookupService
     Task<CompanyLookupResult?> FindForOnboardingAsync(string cui, CancellationToken cancellationToken = default) =>
         FindByCuiAsync(cui, cancellationToken);
 }
+
+/// <summary>Datele publice ale unei firme, citite după CUI.</summary>
+public sealed record CompanyLookupResult(
+    string Cui,
+    string Name,
+    string? Address,
+    string? City,
+    string? County,
+    string? RegistrationNumber,
+    bool VatPayer,
+    string? PostalCode = null,
+    string? Caen = null,
+    string? RegistrationDate = null,
+    string? Status = null,
+    bool? VatOnCollection = null);

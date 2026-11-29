@@ -336,14 +336,15 @@ public class OnboardingStepCatalogTests
     }
 
     [Fact]
-    public void FiscalUserPartComplete_NeedsVatAndOblio_ButNotABankAccount()
+    public void FiscalUserPartComplete_NeedsOnlyTheVatAnswer()
     {
         OnboardingStepCatalog.FiscalUserPartComplete(Registration()).ShouldBeFalse();
         OnboardingStepCatalog.FiscalUserPartComplete(FiscalRegistration()).ShouldBeTrue();
 
+        // Consimțămintele Oblio au fost scoase odată cu facturarea prin Oblio.
         PfaRegistration withoutOblio = FiscalRegistration();
         withoutOblio.OblioAccount = null;
-        OnboardingStepCatalog.FiscalUserPartComplete(withoutOblio).ShouldBeFalse();
+        OnboardingStepCatalog.FiscalUserPartComplete(withoutOblio).ShouldBeTrue();
 
         // Ramura „nu am cont, am nevoie de unul" trimite omul la bancă, iar contul apare zile mai
         // târziu. Cerut aici, ținea pasul deschis la nesfârșit: butonul de trimitere la verificare

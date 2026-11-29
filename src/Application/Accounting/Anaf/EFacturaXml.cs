@@ -16,7 +16,9 @@ internal sealed record EFacturaInvoice(
     string? CustomerCif,
     string? Currency,
     decimal? Total,
-    decimal? Vat);
+    decimal? Vat,
+    decimal? Prepaid = null,
+    IReadOnlyList<string>? ItemNames = null);
 
 /// <summary>
 /// Arhiva descărcată din e-Factura: factura (<c>{id_incarcare}.xml</c>) și semnătura Ministerului
@@ -80,6 +82,16 @@ internal static class EFacturaXml
             .Select(total => total.Element(Cbc + "TaxAmount"))
             .FirstOrDefault(amount => amount is not null && (currency is null || (string?)amount.Attribute("currencyID") == currency));
 
+        // Numele și descrierile articolelor: după ele recunoaștem factura unei curse.
+        List<string> items = [.. root.Elements()
+            .Where(line => line.Name.LocalName is "InvoiceLine" or "CreditNoteLine")
+            .SelectMany(line => new[]
+            {
+                Value(line.Element(Cac + "Item")?.Element(Cbc + "Name")),
+                Value(line.Element(Cac + "Item")?.Element(Cbc + "Description")),
+            })
+            .OfType<string>()];
+
         return new EFacturaInvoice(
             root.Name.LocalName == "CreditNote",
             Value(root.Element(Cbc + "ID")),
@@ -89,8 +101,12 @@ internal static class EFacturaXml
             PartyName(customer),
             PartyCif(customer),
             currency,
-            Amount(totals?.Element(Cbc + "PayableAmount")) ?? Amount(totals?.Element(Cbc + "TaxInclusiveAmount")),
-            Amount(vat));
+            // Totalul facturii, cu TVA. „De plată” (PayableAmount) e totalul minus ce s-a plătit deja:
+            // la facturile curselor, plătite de pasager în aplicație, e 0.
+            Amount(totals?.Element(Cbc + "TaxInclusiveAmount")) ?? Amount(totals?.Element(Cbc + "PayableAmount")),
+            Amount(vat),
+            Amount(totals?.Element(Cbc + "PrepaidAmount")),
+            items);
     }
 
     private static string? PartyName(XElement? party) =>

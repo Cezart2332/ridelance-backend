@@ -60,6 +60,7 @@ internal sealed class AnafEFacturaService(
     private static readonly TimeSpan AuthorizationLifetime = TimeSpan.FromMinutes(10);
 
     private const int MaxDownloadsPerSync = 100;
+    private const int MaxRereadsPerSync = 500;
 
     public bool IsConfigured => anaf.IsConfigured;
 
@@ -347,27 +348,63 @@ internal sealed class AnafEFacturaService(
             Document document = await files.StoreAsync(pfaId, zip.Value, $"efactura_{message.AnafMessageId}.zip", "application/zip", cancellationToken);
             message.ZipDocumentId = document.Id;
             message.DownloadedAtUtc = DateTime.UtcNow;
-            if (EFacturaXml.MainXml(zip.Value) is { } xml && EFacturaXml.Read(xml) is { } invoice)
-            {
-                message.IsCreditNote = invoice.CreditNote;
-                message.InvoiceNumber = invoice.Number;
-                message.IssueDate = invoice.IssueDate;
-                message.SupplierName = invoice.SupplierName;
-                message.SupplierCif = invoice.SupplierCif;
-                message.CustomerName = invoice.CustomerName;
-                message.CustomerCif = invoice.CustomerCif;
-                message.Currency = invoice.Currency;
-                message.TotalAmount = invoice.Total;
-                message.VatAmount = invoice.Vat;
-            }
-
+            Apply(message, zip.Value);
             downloaded++;
         }
+
+        await RereadAsync(pfaId, cancellationToken);
 
         link.LastSyncAtUtc = now;
         link.LastError = null;
         await db.SaveChangesAsync(cancellationToken);
         return new EFacturaSyncResult(added, downloaded);
+    }
+
+    /// <summary>Datele facturii din arhiva ANAF, citite cu versiunea curentă.</summary>
+    private static void Apply(EFacturaMessage message, byte[] zip)
+    {
+        message.ParserVersion = EFacturaRides.ParserVersion;
+        if (EFacturaXml.MainXml(zip) is not { } xml || EFacturaXml.Read(xml) is not { } invoice)
+        {
+            return;
+        }
+
+        message.IsCreditNote = invoice.CreditNote;
+        message.InvoiceNumber = invoice.Number;
+        message.IssueDate = invoice.IssueDate;
+        message.SupplierName = invoice.SupplierName;
+        message.SupplierCif = invoice.SupplierCif;
+        message.CustomerName = invoice.CustomerName;
+        message.CustomerCif = invoice.CustomerCif;
+        message.Currency = invoice.Currency;
+        message.TotalAmount = invoice.Total;
+        message.VatAmount = invoice.Vat;
+        message.PrepaidAmount = invoice.Prepaid;
+        message.IsRideInvoice = EFacturaRides.IsRide(message.Kind, invoice);
+    }
+
+    /// <summary>
+    /// Arhivele descărcate deja, citite cu o versiune mai veche: totalul luat din „de plată” (0 la
+    /// curse) și fără „Facturi curse”. Se recitesc din fișierul păstrat, fără ANAF.
+    /// </summary>
+    private async Task RereadAsync(Guid pfaId, CancellationToken cancellationToken)
+    {
+        List<EFacturaMessage> stale = await db.EFacturaMessages
+            .Where(m => m.PfaRegistrationId == pfaId && m.ZipDocumentId != null && m.ParserVersion < EFacturaRides.ParserVersion)
+            .OrderBy(m => m.AnafCreatedAtUtc)
+            .Take(MaxRereadsPerSync)
+            .ToListAsync(cancellationToken);
+        foreach (EFacturaMessage message in stale)
+        {
+            if (await files.ReadAsync(message.ZipDocumentId, cancellationToken) is { } archive)
+            {
+                Apply(message, archive.Content);
+            }
+            else
+            {
+                message.ParserVersion = EFacturaRides.ParserVersion;
+            }
+        }
     }
 
     /// <summary>XML-ul facturii din arhiva ANAF.</summary>

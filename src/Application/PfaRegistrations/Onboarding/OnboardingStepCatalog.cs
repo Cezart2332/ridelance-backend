@@ -357,8 +357,9 @@ public static class OnboardingStepCatalog
     }
 
     /// <summary>
-    /// Partea pe care o poate face singur șoferul la pasul fiscal: răspunsul la TVA și
-    /// consimțămintele Oblio. Pachetul de semnături e al adminului și rămâne în afara ei.
+    /// Partea pe care o poate face singur șoferul la pasul fiscal: răspunsul la TVA. Pachetul de
+    /// semnături e al adminului și rămâne în afara ei. Consimțămintele Oblio au fost scoase odată
+    /// cu facturarea prin Oblio: facturile curselor le emite Fonoa și vin din SPV.
     ///
     /// Contul bancar NU mai intră aici. Ramura „nu am cont, am nevoie de unul" trimite omul la
     /// bancă, iar contul apare zile mai târziu — până atunci pasul rămânea neterminat, butonul de
@@ -366,10 +367,9 @@ public static class OnboardingStepCatalog
     /// cere oricum înainte de primele încasări, doar că nu de aici.
     /// </summary>
     public static bool FiscalUserPartComplete(PfaRegistration? r) =>
-        r?.OblioAccount?.AllConsentsAccepted == true
         // Doar un răspuns ferm contează. „DontKnow” e o valoare istorică: dosarele vechi rămân
         // deschise până când clientul răspunde Da/Nu.
-        && r.FiscalProfile?.VatAnswer is VatAnswer.Yes or VatAnswer.No;
+        r?.FiscalProfile?.VatAnswer is VatAnswer.Yes or VatAnswer.No;
 
     private static string FiscalStatusOf(PfaRegistration? r)
     {

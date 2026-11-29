@@ -137,6 +137,15 @@ public sealed class EFacturaMessage : Entity, IAccountingRecord
     /// <summary><c>true</c> pentru o notă de credit (<c>CreditNote</c>): PDF-ul se cere cu standardul FCN.</summary>
     public bool IsCreditNote { get; set; }
 
+    /// <summary>Cât era deja plătit la emitere (<c>PrepaidAmount</c>): la cursele plătite în aplicație, tot totalul.</summary>
+    public decimal? PrepaidAmount { get; set; }
+
+    /// <summary>Factura unei curse, emisă de Fonoa din Uber sau Bolt: apare în „Facturi curse”, nu în e-Factura.</summary>
+    public bool IsRideInvoice { get; set; }
+
+    /// <summary>Cu ce versiune a citirii XML-ului s-au completat datele; una mai veche se recitește.</summary>
+    public int ParserVersion { get; set; }
+
     /// <summary>
     /// Cât s-a plătit din factura primită, din plățile bancare legate de ea (spec flux contabil R03–R04b).
     /// Factura nu apare în RJIP; apar doar plățile ei.

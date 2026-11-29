@@ -102,8 +102,6 @@ public static class DependencyInjection
         services.AddSingleton<FiscalEstimates.ITaxEngine, FiscalEstimates.TaxEngine2026>();
         services.AddScoped<FiscalEstimates.IFinancialSnapshotProvider, FiscalEstimates.FinancialSnapshotProvider>();
 
-        // Aduce și decriptează credențialele Oblio ale proprietarului, într-un singur loc.
-        services.AddScoped<Invoicing.OwnerOblioResolver>();
 
         services.AddScoped<Banking.BankAccountSyncService>();
         services.AddScoped<Banking.BankConsentFinalizer>();

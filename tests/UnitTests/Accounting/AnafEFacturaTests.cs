@@ -209,6 +209,31 @@ public sealed class AnafEFacturaTests : IDisposable
         _anaf.Pdfs.ShouldBe(1);
     }
 
+    /// <summary>
+    /// Arhivele citite cu versiunea veche (totalul din „de plată”) se recitesc din fișierul păstrat la
+    /// sincronizarea următoare, fără să se mai descarce de la ANAF.
+    /// </summary>
+    [Fact]
+    public async Task Invoices_read_by_an_older_version_are_read_again_from_the_stored_archive()
+    {
+        AnafEFacturaService service = await Connected();
+        _anaf.Messages.Add(new EFacturaListItem("3001", "FACTURA PRIMITA", new DateTime(2026, 9, 15, 11, 30, 0, DateTimeKind.Utc), "5001", Cui, "Factura OMV"));
+        await service.ConnectPfaAsync(_pfa, _admin, CancellationToken.None);
+
+        EFacturaMessage invoice = await _db.EFacturaMessages.SingleAsync(m => m.AnafMessageId == "3001");
+        invoice.ParserVersion.ShouldBe(EFacturaRides.ParserVersion);
+        invoice.TotalAmount = 0;
+        invoice.ParserVersion = 0;
+        await _db.SaveChangesAsync();
+
+        await service.SyncAsync(_pfa, CancellationToken.None);
+
+        invoice.TotalAmount.ShouldBe(363m);
+        invoice.ParserVersion.ShouldBe(EFacturaRides.ParserVersion);
+        invoice.IsRideInvoice.ShouldBeFalse();
+        _anaf.Downloads.ShouldBe(["3001"]);
+    }
+
     [Fact]
     public async Task Without_an_anaf_connection_a_client_cannot_be_connected()
     {

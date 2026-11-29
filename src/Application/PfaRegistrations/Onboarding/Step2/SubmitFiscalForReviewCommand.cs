@@ -36,7 +36,6 @@ internal sealed class SubmitFiscalForReviewCommandHandler(
         PfaRegistration? registration = await context.PfaRegistrations
             .Include(r => r.FiscalProfile)
             .Include(r => r.BankAccountDeclaration)
-            .Include(r => r.OblioAccount)
             .Include(r => r.SignaturePacket)
             .Where(r => r.UserId == command.UserId)
             .OrderByDescending(r => r.CreatedAtUtc)
@@ -49,9 +48,7 @@ internal sealed class SubmitFiscalForReviewCommandHandler(
 
         if (!OnboardingStepCatalog.FiscalUserPartComplete(registration))
         {
-            return Result.Failure(registration.FiscalProfile?.VatAnswer is VatAnswer.Yes or VatAnswer.No
-                ? Step2Errors.FiscalOblioMissing
-                : Step2Errors.FiscalVatMissing);
+            return Result.Failure(Step2Errors.FiscalVatMissing);
         }
 
         DateTime nowUtc = DateTime.UtcNow;

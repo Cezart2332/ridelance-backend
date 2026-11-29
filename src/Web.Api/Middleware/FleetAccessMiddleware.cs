@@ -40,7 +40,7 @@ public sealed class FleetAccessMiddleware(RequestDelegate next)
         || path == "/users/verify-email" || path == "/users/resend-verification"
         || path == "/users/change-password" || path == "/users/push/subscribe"
         || path.StartsWithSegments("/bank/connection")
-        || path == "/bank/institutions" || path.StartsWithSegments("/invoices/oblio")
+        || path == "/bank/institutions" 
         || path == "/payments/subscription" || path == "/payments/session-status"
         || path.StartsWithSegments("/notifications");
 }

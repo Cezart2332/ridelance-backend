@@ -51,18 +51,11 @@ internal sealed class GetConnectionsQueryHandler(
             .OrderByDescending(c => c.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
-        Domain.Invoicing.OblioIntegration? oblio = await context.OblioIntegrations.AsNoTracking()
-            .SingleOrDefaultAsync(o => o.UserId == userContext.UserId, cancellationToken);
-
         Domain.Eldrive.EldriveInvite? eldrive = await context.EldriveInvites.AsNoTracking()
             .SingleOrDefaultAsync(i => i.UserId == userContext.UserId && i.RemovedAtUtc == null, cancellationToken);
 
         return Result.Success(new List<IntegrationDto>
         {
-            // Aceeași conexiune per proprietar pe care o folosesc facturile și onboardingul.
-            new("Oblio", oblio?.IsConnected == true ? "connected" : "disconnected",
-                oblio?.UpdatedAtUtc, null, oblio?.LastSyncAtUtc, oblio?.ErrorMessage, Available: true,
-                oblio is null ? [] : [new("Email cont", oblio.ClientId), new("CIF", oblio.Cif)]),
             MapBank(bank),
             new("Eldrive", eldrive is null ? "disconnected" : "connected",
                 eldrive?.CreatedAtUtc, null, null, null, Available: true,

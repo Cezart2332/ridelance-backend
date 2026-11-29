@@ -166,22 +166,6 @@ public static class OnboardingDevFixtures
         bank.Iban ??= Iban;
         bank.UpdatedAtUtc = nowUtc;
 
-        PfaOblioAccount oblio = registration.OblioAccount ?? Add(context, registration, new PfaOblioAccount
-        {
-            Id = Guid.NewGuid(),
-            PfaRegistrationId = registration.Id,
-            CreatedAtUtc = nowUtc,
-        });
-
-        oblio.AccountCreationConsent = true;
-        oblio.DataProcessingConsent = true;
-        oblio.EInvoiceConsent = true;
-        oblio.AutoInvoicingConsent = true;
-        oblio.RidelanceManagementConsent = true;
-        oblio.TermsAcceptedConsent = true;
-        oblio.IntegrationStatus = OblioIntegrationStatus.Active;
-        oblio.UpdatedAtUtc = nowUtc;
-
         OnboardingSignaturePacket packet = registration.SignaturePacket ?? Add(context, registration,
             new OnboardingSignaturePacket
             {

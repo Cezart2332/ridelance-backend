@@ -22,31 +22,6 @@ namespace UnitTests.Companies;
 
 public sealed class FleetOnboardingTests
 {
-    [Fact]
-    public async Task OblioStatusUsesSavedCredentialsOfCurrentOwner()
-    {
-        await using ApplicationDbContext db = Database();
-        User user = await AddUser(db);
-        var integration = new Domain.Invoicing.OblioIntegration
-        {
-            Id = Guid.NewGuid(), UserId = user.Id, ClientId = "owner@example.test",
-            ClientSecretEncrypted = "protected-test-token", Cif = "RO12345678", IsConnected = true
-        };
-        db.OblioIntegrations.Add(integration);
-        db.OblioIntegrations.Add(new() { Id = Guid.NewGuid(), UserId = Guid.NewGuid(), ClientId = "another@example.test", ClientSecretEncrypted = "another-token", Cif = "9999", IsConnected = true });
-        await db.SaveChangesAsync();
-        var handler = new Application.Invoicing.Queries.GetOwnerInvoices.GetOblioCredentialsQueryHandler(db, new CurrentUser(user.Id));
-        Result<Application.Invoicing.Queries.GetOwnerInvoices.OblioCredentialsStatus> result = await handler.Handle(new(), default);
-        result.Value.Connected.ShouldBeTrue();
-        result.Value.AccountEmail.ShouldBe("owner@example.test");
-        result.Value.HasApiKey.ShouldBeTrue();
-        var connections = new Application.Connections.Queries.GetConnections.GetConnectionsQueryHandler(db, new CurrentUser(user.Id));
-        (await connections.Handle(new(), default)).Value.Single(c => c.Provider == "Oblio").Status.ShouldBe("connected");
-        integration.IsConnected = false;
-        await db.SaveChangesAsync();
-        (await handler.Handle(new(), default)).Value.Connected.ShouldBeFalse();
-        (await connections.Handle(new(), default)).Value.Single(c => c.Provider == "Oblio").Status.ShouldBe("disconnected");
-    }
     [Theory]
     [InlineData("paid", true)]
     [InlineData("unpaid", false)]
@@ -184,10 +159,19 @@ public sealed class FleetOnboardingTests
         FleetOnboardingService service = Service(db, user);
         (await service.SaveAsync(new(4), default)).IsFailure.ShouldBeTrue();
         (await service.SaveAsync(new(4, Deferred: true, BcrRequested: true), default)).IsSuccess.ShouldBeTrue();
-        (await service.SaveAsync(new(5), default)).IsFailure.ShouldBeTrue();
-        (await service.SaveAsync(new(5, Deferred: true), default)).IsSuccess.ShouldBeTrue();
+        // Pasul 5 (Oblio) nu mai există: e socotit făcut odată cu banca.
         user.FleetOnboarding.CompletedStep.ShouldBe(5);
         user.FleetOnboarding.BcrEligibleAtUtc.ShouldBeNull();
+    }
+
+    /// <summary>Cine s-a oprit după bancă înainte de scoaterea Oblio (pasul 4) merge direct la abonament.</summary>
+    [Fact]
+    public async Task AnOwnerStoppedBeforeTheOldOblioStepGoesStraightToThePlan()
+    {
+        await using ApplicationDbContext db = Database();
+        User user = await AddUser(db, 4);
+        (await Service(db, user).SaveAsync(new(6, Cycle: "Monthly"), default)).IsSuccess.ShouldBeTrue();
+        user.FleetOnboarding.CompletedStep.ShouldBe(6);
     }
 
     [Theory]

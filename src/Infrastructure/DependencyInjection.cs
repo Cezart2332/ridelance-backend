@@ -102,9 +102,9 @@ public static class DependencyInjection
 
         // Oblio (facturare)
         services.Configure<OblioOptions>(configuration.GetSection(OblioOptions.SectionName));
+        // Doar facturile RIDElance pentru plățile Stripe. Facturarea prin Oblio a PFA-urilor și a
+        // flotelor a fost scoasă: facturile curselor le emite Fonoa și vin din SPV.
         services.AddHttpClient<IOblioService, OblioService>();
-        // Facturarea pe contul proprietarului — alt client, aceleași conducte HTTP.
-        services.AddHttpClient<IOwnerInvoicingService, OwnerOblioService>();
 
         // Registrul public ANAF, pentru precompletarea facturii după CUI.
         services.AddScoped<IRentalCodeGenerator, Infrastructure.Rentals.RentalCodeGenerator>();
