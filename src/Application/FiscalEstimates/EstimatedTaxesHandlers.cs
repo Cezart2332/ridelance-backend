@@ -90,7 +90,7 @@ internal sealed class RecalculateEstimatedTaxesCommandHandler(
         int weeksLeft = Math.Max(1, (int)Math.Ceiling(Math.Max(0, yearEnd.DayNumber - snapshot.AsOf.DayNumber) / 7m));
         // „Am deja pus deoparte” nu mai apare în card: o sumă salvată înainte nu se mai scade pe
         // ascuns. Se scad doar plățile înregistrate de contabil.
-        var input = new TaxInput(projection, flags, snapshot.RecordedTaxPayments, null, weeksLeft);
+        var input = new TaxInput(projection, flags, snapshot.RecordedTaxPayments, null, weeksLeft, snapshot.VatRate, snapshot.RecordedVatPayments);
 
         TaxResult result = engine.Calculate(input, parameters.For(profile.TaxYear));
 
@@ -409,8 +409,7 @@ internal static class EstimatedTaxesMapping
                 TaxStatuses.Calculating,
                 true,
                 new EstimatedReserveResponse(TaxStatuses.Calculating, null, null, null, [], null, profile!.ExistingReserve, profile.ExistingReserve is null, 0),
-                Order.Select(c => new EstimatedTaxComponentResponse(
-                    c, c == TaxComponents.PlatformTaxes ? TaxStatuses.NotConfigured : TaxStatuses.Calculating, null, null, [], null)).ToList(),
+                Order.Select(c => new EstimatedTaxComponentResponse(c, TaxStatuses.Calculating, null, null, [], null)).ToList(),
                 [],
                 null,
                 Runs: history);
@@ -428,8 +427,7 @@ internal static class EstimatedTaxesMapping
                 FiscalCalculation? row = latest.Calculations.FirstOrDefault(c => c.Component == name);
                 if (row is null)
                 {
-                    return new EstimatedTaxComponentResponse(
-                        name, name == TaxComponents.PlatformTaxes ? TaxStatuses.NotConfigured : TaxStatuses.Error, null, null, [], null);
+                    return new EstimatedTaxComponentResponse(name, TaxStatuses.Error, null, null, [], null);
                 }
 
                 return new EstimatedTaxComponentResponse(

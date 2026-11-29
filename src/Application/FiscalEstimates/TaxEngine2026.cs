@@ -13,37 +13,50 @@ public interface ITaxEngine
 /// <remarks>
 /// Fiecare componentă finală se rotunjește la leu, <see cref="MidpointRounding.AwayFromZero"/>;
 /// impozitul se calculează din CAS și CASS deductibilă deja rotunjite. De confirmat de specialist.
-/// TVA și impozitul nerezidenților nu intră (<c>NOT_CONFIGURED</c>, excluse din total).
+/// TVA-ul intracomunitar e o estimare (<see cref="PlatformVat"/>) și intră în suma de pus deoparte;
+/// impozitul nerezidenților nu intră.
 /// </remarks>
 public sealed class TaxEngine2026 : ITaxEngine
 {
+    /// <summary>Comisionul platformelor, cât reține Bolt (și Uber) din brutul cursei.</summary>
+    public const decimal PlatformCommissionRate = Domain.Bolt.BoltCommission.Rate;
+
+    /// <summary>Cota TVA când tabelul de cote nu are una valabilă la data calculului.</summary>
+    public const decimal DefaultVatRate = 0.21m;
+
     private static readonly IReadOnlyDictionary<string, object?> NoBreakdown = new Dictionary<string, object?>();
 
     public TaxResult Calculate(TaxInput input, TaxYearParameters? parameters)
     {
         ArgumentNullException.ThrowIfNull(input);
 
-        ComponentResult platformTaxes = new(TaxComponents.PlatformTaxes, TaxStatuses.NotConfigured, null, null, [], NoBreakdown);
         ProfileFlags flags = input.Flags;
         IncomeProjection projection = input.Projection;
 
         if (parameters is null)
         {
-            return Finish(input, null, AllThree(TaxStatuses.RuleUnavailable, null, []), platformTaxes, []);
+            return Finish(input, null, AllThree(TaxStatuses.RuleUnavailable, null, []), Platform(TaxStatuses.RuleUnavailable, null, []), []);
         }
 
         if (flags.PendingCorrection)
         {
-            return Finish(input, parameters, AllThree(TaxStatuses.InsufficientData, TaxReasons.DataCorrectionPending, ["corectarea datelor PFA"]), platformTaxes, []);
+            string[] correction = ["corectarea datelor PFA"];
+            return Finish(
+                input,
+                parameters,
+                AllThree(TaxStatuses.InsufficientData, TaxReasons.DataCorrectionPending, correction),
+                Platform(TaxStatuses.InsufficientData, TaxReasons.DataCorrectionPending, correction),
+                []);
         }
 
         if (projection.NetAnnualEstimated is not decimal projected)
         {
+            string reason = projection.UnavailableReason ?? TaxReasons.CoverageGap;
             return Finish(
                 input,
                 parameters,
-                AllThree(TaxStatuses.InsufficientData, projection.UnavailableReason ?? TaxReasons.CoverageGap, projection.MissingInputs),
-                platformTaxes,
+                AllThree(TaxStatuses.InsufficientData, reason, projection.MissingInputs),
+                Platform(TaxStatuses.InsufficientData, reason, projection.MissingInputs),
                 []);
         }
 
@@ -59,8 +72,30 @@ public sealed class TaxEngine2026 : ITaxEngine
         (ComponentResult cass, decimal cassDeductible) = Cass(n, flags, parameters);
         ComponentResult tax = IncomeTax(n, cas, cassDeductible, flags, parameters);
 
-        return Finish(input, parameters, [cas, cass, tax], platformTaxes, warnings);
+        return Finish(input, parameters, [cas, cass, tax], PlatformVat(projection.PlatformAnnualEstimated ?? 0, input.VatRate), warnings);
     }
+
+    /// <summary>
+    /// TVA-ul intracomunitar estimat pe an: platformele facturează comisionul din alt stat UE, iar
+    /// PFA-ul datorează TVA pe el (taxare inversă, D301). Comisionul = 25% din încasările din
+    /// platforme (brutul curselor), TVA = 21% din comision. Cel real vine din facturile de comision,
+    /// în declarațiile lunare.
+    /// </summary>
+    private static ComponentResult PlatformVat(decimal platformIncome, decimal vatRate)
+    {
+        decimal income = Math.Max(0, platformIncome);
+        decimal commission = Math.Round(income * PlatformCommissionRate, 2, MidpointRounding.AwayFromZero);
+        return Estimated(TaxComponents.PlatformTaxes, Round(commission * vatRate), new Dictionary<string, object?>
+        {
+            ["platformIncome"] = income,
+            ["commissionRate"] = PlatformCommissionRate,
+            ["commission"] = commission,
+            ["vatRate"] = vatRate,
+        });
+    }
+
+    private static ComponentResult Platform(string status, string? reason, IReadOnlyList<string> missing) =>
+        new(TaxComponents.PlatformTaxes, status, null, reason, missing, NoBreakdown);
 
     /// <summary>
     /// CAS: 0 sub 12 salarii minime, apoi pe baza de 12 sau 24 de salarii (art. 148). Pensionarul
@@ -194,7 +229,13 @@ public sealed class TaxEngine2026 : ITaxEngine
         ComponentResult platformTaxes,
         IReadOnlyList<string> warnings)
     {
+        // TVA-ul intră în sumă doar lângă celelalte: singur, fără CAS/CASS/impozit, nu e o rezervă.
         var known = three.Where(c => c.Status == TaxStatuses.Estimated).ToList();
+        if (known.Count > 0 && platformTaxes.Status == TaxStatuses.Estimated)
+        {
+            known.Add(platformTaxes);
+        }
+
         var missing = three.Where(c => c.Status != TaxStatuses.Estimated).Select(c => c.Component).ToList();
         bool assumedZero = input.ExistingReserve is null;
         ReserveResult reserve;
@@ -217,7 +258,7 @@ public sealed class TaxEngine2026 : ITaxEngine
         else
         {
             decimal annual = known.Sum(c => c.Amount ?? 0);
-            decimal remaining = Math.Max(0, annual - input.RecordedTaxPayments);
+            decimal remaining = Math.Max(0, annual - input.RecordedTaxPayments - input.RecordedVatPayments);
             decimal toSetAside = Math.Max(0, remaining - (input.ExistingReserve ?? 0));
             decimal weekly = Round(toSetAside / Math.Max(1, input.WeeksLeftInYear));
             reserve = new ReserveResult(

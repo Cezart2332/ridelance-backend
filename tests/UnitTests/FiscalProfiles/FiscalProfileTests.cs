@@ -341,7 +341,7 @@ public sealed class FiscalProfileTests
         // 8 luni × 2.000 realizat + media săptămânală din ultimele luni × săptămânile rămase.
         done.Projection!.NetRealized.ShouldBe(16_000);
         done.Components!.Single(c => c.Component == TaxComponents.Cass).Status.ShouldBe(TaxStatuses.Estimated);
-        done.Components!.Single(c => c.Component == TaxComponents.PlatformTaxes).Status.ShouldBe(TaxStatuses.NotConfigured);
+        done.Components!.Single(c => c.Component == TaxComponents.PlatformTaxes).Status.ShouldBe(TaxStatuses.Estimated);
         done.Reserve!.Weekly.ShouldNotBeNull();
         done.Components!.ShouldAllBe(c => c.Breakdown == null);
 

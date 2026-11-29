@@ -3,7 +3,8 @@ using System.Globalization;
 namespace Application.FiscalEstimates;
 
 /// <summary>Venitul și cheltuielile unei luni din anul fiscal, din evidența PFA-ului.</summary>
-public sealed record MonthFigures(int Month, decimal Income, decimal Expenses);
+/// <param name="PlatformIncome">Încasările din platforme (Bolt, Uber) din RIDElance: baza TVA-ului intracomunitar estimat.</param>
+public sealed record MonthFigures(int Month, decimal Income, decimal Expenses, decimal PlatformIncome = 0);
 
 /// <summary>
 /// Snapshotul financiar pe care rulează motorul (spec §4.1). Venitul vine din evidența lunară a
@@ -20,9 +21,12 @@ public sealed record FinancialSnapshot(
     DateOnly RequiredFrom,
     DateOnly? CoveredFrom,
     IReadOnlyList<MonthFigures> Months,
-    decimal RecordedTaxPayments)
+    decimal RecordedTaxPayments,
+    decimal VatRate = TaxEngine2026.DefaultVatRate,
+    decimal RecordedVatPayments = 0)
 {
     public decimal GrossIncomeYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.Income);
+    public decimal PlatformIncomeYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.PlatformIncome);
     /// <summary>Cheltuielile anului, niciodată negative: netul realizat nu poate depăși venitul (QA 12).</summary>
     public decimal DeductibleExpensesYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => Math.Max(0, m.Expenses));
 }
@@ -36,9 +40,10 @@ public sealed record FinancialSnapshot(
 /// lor ÷ zile × 7. Sub 4 săptămâni complete intră și luna curentă, până azi: estimăm de la prima
 /// săptămână de încasări, ca PFA-ul nou să știe din primele zile cât pune deoparte.
 /// <para>
-/// O perioadă fără date la începutul anului (PFA vechi intrat mai târziu în RIDElance) nu oprește
-/// estimarea și nu e tratată ca venit zero: o acoperim cu aceeași medie săptămânală, iar proiecția
-/// spune ce perioadă a fost presupusă, ca PFA-ul s-o lămurească cu contabilul.
+/// O perioadă fără date la începutul anului (PFA intrat mai târziu în RIDElance) nu oprește estimarea
+/// și nu primește venituri inventate: intră doar ce a trecut contabilul la „Perioada dinainte de
+/// RIDElance”. Extrapolată din câteva săptămâni, dădea un an de zece ori mai mare decât încasările
+/// reale. Proiecția spune doar ce perioadă lipsește, pentru contabil.
 /// </para>
 /// </remarks>
 public static class IncomeProjector
@@ -70,11 +75,10 @@ public static class IncomeProjector
             uncoveredWeeks = (coveredFrom.DayNumber - snapshot.RequiredFrom.DayNumber) / 7m;
         }
 
-        decimal representativeNet = 0;
-        int representativeDays = 0;
-        for (int month = snapshot.AsOf.Month - 1; month >= 1 && representativeDays < MaxRepresentativeDays; month--)
+        var sample = new Sample();
+        for (int month = snapshot.AsOf.Month - 1; month >= 1 && sample.Days < MaxRepresentativeDays; month--)
         {
-            if (!AddMonth(snapshot, coveredFrom, month, ref representativeNet, ref representativeDays))
+            if (!AddMonth(snapshot, coveredFrom, month, sample))
             {
                 break;
             }
@@ -82,18 +86,21 @@ public static class IncomeProjector
 
         // Lunile complete sunt mai sigure (Uber vine pe lună, la final): luna curentă intră doar cât
         // PFA-ul n-are încă o lună întreagă în urmă, și atunci doar zilele trecute din ea.
-        if (representativeDays < PreferredRepresentativeDays)
+        if (sample.Days < PreferredRepresentativeDays)
         {
-            AddMonth(snapshot, coveredFrom, snapshot.AsOf.Month, ref representativeNet, ref representativeDays);
+            AddMonth(snapshot, coveredFrom, snapshot.AsOf.Month, sample);
         }
+
+        int representativeDays = sample.Days;
 
         if (representativeDays < MinRepresentativeDays)
         {
             return Unavailable(TaxReasons.ShortHistory, ["o săptămână de activitate"], netRealized, weeksRemaining);
         }
 
-        decimal weeklyAverage = representativeNet / representativeDays * 7m;
-        decimal netAnnual = netRealized + weeklyAverage * (weeksRemaining + uncoveredWeeks);
+        decimal weeklyAverage = sample.Net / representativeDays * 7m;
+        decimal netAnnual = netRealized + weeklyAverage * weeksRemaining;
+        decimal platformAnnual = snapshot.PlatformIncomeYtd + sample.Platform / representativeDays * 7m * weeksRemaining;
 
         return new IncomeProjection(
             Math.Round(netAnnual, 2, MidpointRounding.AwayFromZero),
@@ -104,11 +111,20 @@ public static class IncomeProjector
             Math.Round(representativeDays / 7m, 1, MidpointRounding.AwayFromZero),
             Math.Round(weeksRemaining, 1, MidpointRounding.AwayFromZero),
             uncoveredPeriod,
-            Math.Round(uncoveredWeeks, 1, MidpointRounding.AwayFromZero));
+            Math.Round(uncoveredWeeks, 1, MidpointRounding.AwayFromZero),
+            Math.Round(platformAnnual, 2, MidpointRounding.AwayFromZero));
+    }
+
+    /// <summary>Zilele reprezentative și ce s-a încasat în ele.</summary>
+    private sealed class Sample
+    {
+        public decimal Net { get; set; }
+        public decimal Platform { get; set; }
+        public int Days { get; set; }
     }
 
     /// <summary>Adaugă luna la media săptămânală; <c>false</c> când e dinainte de acoperire.</summary>
-    private static bool AddMonth(FinancialSnapshot snapshot, DateOnly coveredFrom, int month, ref decimal net, ref int days)
+    private static bool AddMonth(FinancialSnapshot snapshot, DateOnly coveredFrom, int month, Sample sample)
     {
         var monthStart = new DateOnly(snapshot.TaxYear, month, 1);
         DateOnly monthEnd = month == snapshot.AsOf.Month ? snapshot.AsOf : monthStart.AddMonths(1).AddDays(-1);
@@ -125,8 +141,9 @@ public static class IncomeProjector
             return true;
         }
 
-        net += figures.Income - figures.Expenses;
-        days += monthEnd.DayNumber - from.DayNumber + 1;
+        sample.Net += figures.Income - figures.Expenses;
+        sample.Platform += figures.PlatformIncome;
+        sample.Days += monthEnd.DayNumber - from.DayNumber + 1;
         return true;
     }
 

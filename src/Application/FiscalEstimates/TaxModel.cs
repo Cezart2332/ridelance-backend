@@ -51,7 +51,7 @@ public static class TaxWarnings
 {
     public const string CasThresholdNear = "CAS_THRESHOLD_NEAR";
 
-    /// <summary>O perioadă fără date a fost estimată din media săptămânilor cunoscute.</summary>
+    /// <summary>O perioadă fără date: nu e în calcul până nu o completează contabilul.</summary>
     public const string CoverageGap = "COVERAGE_GAP";
 }
 
@@ -82,8 +82,9 @@ public sealed record ProfileFlags
 /// <summary>
 /// Netul anual estimat, sau de ce nu se poate estima. Vine din <see cref="IncomeProjector"/>.
 /// </summary>
-/// <param name="UncoveredPeriod">Perioada fără date, estimată din medie („01.01.2026 – 30.04.2026”); <c>null</c> = acoperire completă.</param>
+/// <param name="UncoveredPeriod">Perioada fără date („01.01.2026 – 30.04.2026”), socotită fără venit; <c>null</c> = acoperire completă.</param>
 /// <param name="UncoveredWeeks">Câte săptămâni are perioada fără date.</param>
+/// <param name="PlatformAnnualEstimated">Încasările din platforme estimate pe an: baza TVA-ului intracomunitar.</param>
 public sealed record IncomeProjection(
     decimal? NetAnnualEstimated,
     string? UnavailableReason,
@@ -93,7 +94,8 @@ public sealed record IncomeProjection(
     decimal WeeksUsed,
     decimal WeeksRemaining,
     string? UncoveredPeriod = null,
-    decimal UncoveredWeeks = 0);
+    decimal UncoveredWeeks = 0,
+    decimal? PlatformAnnualEstimated = null);
 
 /// <summary>Tot ce intră în motor, imutabil. Nicio dată nu se citește din afara lui.</summary>
 public sealed record TaxInput(
@@ -101,7 +103,9 @@ public sealed record TaxInput(
     ProfileFlags Flags,
     decimal RecordedTaxPayments,
     decimal? ExistingReserve,
-    int WeeksLeftInYear);
+    int WeeksLeftInYear,
+    decimal VatRate = TaxEngine2026.DefaultVatRate,
+    decimal RecordedVatPayments = 0);
 
 public sealed record ComponentResult(
     string Component,

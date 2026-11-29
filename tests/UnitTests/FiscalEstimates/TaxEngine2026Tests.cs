@@ -142,8 +142,13 @@ public sealed class TaxEngine2026Tests
         C(r, TaxComponents.Cass).Amount.ShouldBe(2_430);
     }
 
+    /// <summary>
+    /// Ianuarie–august lipsesc: nu primesc venituri inventate din media lui septembrie. Extrapolate,
+    /// câteva săptămâni dintr-un PFA intrat în noiembrie dădeau un an de zece ori mai mare decât
+    /// încasările reale. Intră doar ce s-a încasat și restul anului, din media săptămânală.
+    /// </summary>
     [Fact]
-    public void Gol_in_acoperire_nu_inseamna_zero()
+    public void Gol_in_acoperire_nu_primeste_venit_estimat()
     {
         IncomeProjection projection = IncomeProjector.Project(new FinancialSnapshot(
             Guid.NewGuid(),
@@ -154,19 +159,36 @@ public sealed class TaxEngine2026Tests
             Months(9, 10, income: 8_000),
             0));
 
-        // Ianuarie–august lipsesc: nu sunt zero, ci estimate din media lui septembrie, la fel ca restul anului.
         decimal weekly = 8_000m / 30 * 7;
-        decimal uncoveredWeeks = (new DateOnly(2026, 9, 1).DayNumber - new DateOnly(2026, 1, 1).DayNumber) / 7m;
         decimal weeksRemaining = (new DateOnly(2026, 12, 31).DayNumber - new DateOnly(2026, 10, 15).DayNumber) / 7m;
         projection.UncoveredPeriod.ShouldBe("01.01.2026 – 31.08.2026");
-        projection.NetAnnualEstimated.ShouldBe(Math.Round(16_000 + weekly * (weeksRemaining + uncoveredWeeks), 2));
+        projection.NetAnnualEstimated.ShouldBe(Math.Round(16_000 + weekly * weeksRemaining, 2));
 
         TaxResult r = Engine.Calculate(new TaxInput(projection, new ProfileFlags(), 0, null, 11), P2026);
 
-        r.Components.Take(3).ShouldAllBe(c => c.Status == TaxStatuses.Estimated && c.Amount > 0);
+        r.Components.Take(3).ShouldAllBe(c => c.Status == TaxStatuses.Estimated);
         r.Warnings.ShouldContain(TaxWarnings.CoverageGap);
         r.Reserve.Status.ShouldBe(TaxStatuses.Estimated);
-        r.Reserve.Total.ShouldNotBeNull();
+    }
+
+    /// <summary>PFA intrat în noiembrie, 2.814,80 lei încasați: anul nu trece de ce a câștigat plus restul anului.</summary>
+    [Fact]
+    public void PFA_intrat_in_noiembrie_nu_primeste_zece_luni_inventate()
+    {
+        IncomeProjection projection = IncomeProjector.Project(new FinancialSnapshot(
+            Guid.NewGuid(),
+            new DateOnly(2026, 11, 29),
+            2026,
+            new DateOnly(2026, 1, 1),
+            new DateOnly(2026, 11, 1),
+            [new MonthFigures(11, 2_814.80m, 0, 2_814.80m)],
+            0));
+
+        decimal weekly = 2_814.80m / 29 * 7;
+        decimal weeksRemaining = (new DateOnly(2026, 12, 31).DayNumber - new DateOnly(2026, 11, 29).DayNumber) / 7m;
+        projection.NetAnnualEstimated.ShouldBe(Math.Round(2_814.80m + weekly * weeksRemaining, 2));
+        // ~5.900 lei: ce a încasat plus cele 4,6 săptămâni rămase. Înainte ieșea ~35.400.
+        projection.NetAnnualEstimated!.Value.ShouldBeLessThan(6_000);
     }
 
     [Fact]
@@ -257,14 +279,54 @@ public sealed class TaxEngine2026Tests
         r.Reserve.Status.ShouldBe(TaxStatuses.RuleUnavailable);
     }
 
+    /// <summary>
+    /// TVA intracomunitar = comisionul platformelor (25% din încasări) × 21%. Pe 20.000 lei din
+    /// platforme: comision 5.000, TVA 1.050, adăugat la suma de pus deoparte.
+    /// </summary>
     [Fact]
-    public void Taxele_platformelor_nu_sunt_configurate_si_nu_intra_in_total()
+    public void TVA_intracomunitar_e_21_la_suta_din_comisionul_de_25_la_suta()
+    {
+        var projection = new IncomeProjection(20_000, null, [], 20_000, 1000, 8, 10, PlatformAnnualEstimated: 20_000);
+        TaxResult r = Engine.Calculate(new TaxInput(projection, new ProfileFlags(), 0, null, 10), P2026);
+
+        ComponentResult platform = C(r, TaxComponents.PlatformTaxes);
+        platform.Status.ShouldBe(TaxStatuses.Estimated);
+        platform.Amount.ShouldBe(1_050);
+        platform.Breakdown["commission"].ShouldBe(5_000m);
+        r.Reserve.AnnualEstimated.ShouldBe(4_230 + 1_050);
+    }
+
+    [Fact]
+    public void TVA_platit_se_scade_din_ce_e_de_pus_deoparte()
+    {
+        var projection = new IncomeProjection(20_000, null, [], 20_000, 1000, 8, 10, PlatformAnnualEstimated: 20_000);
+        TaxResult r = Engine.Calculate(new TaxInput(projection, new ProfileFlags(), 0, null, 10, 0.21m, 300), P2026);
+
+        r.Reserve.Total.ShouldBe(4_230 + 1_050 - 300);
+    }
+
+    [Fact]
+    public void Fara_incasari_din_platforme_TVA_e_zero()
     {
         TaxResult r = Run(20_000);
-        ComponentResult platform = C(r, TaxComponents.PlatformTaxes);
-        platform.Status.ShouldBe(TaxStatuses.NotConfigured);
-        platform.Amount.ShouldBeNull();
+        C(r, TaxComponents.PlatformTaxes).Amount.ShouldBe(0);
         r.Reserve.AnnualEstimated.ShouldBe(4_230);
+    }
+
+    [Fact]
+    public void Proiectia_estimeaza_si_incasarile_din_platforme_pe_an()
+    {
+        IncomeProjection projection = IncomeProjector.Project(new FinancialSnapshot(
+            Guid.NewGuid(),
+            new DateOnly(2026, 11, 14),
+            2026,
+            new DateOnly(2026, 11, 1),
+            new DateOnly(2026, 11, 1),
+            [new MonthFigures(11, 2_800, 0, 2_800)],
+            0));
+
+        decimal weeksRemaining = (new DateOnly(2026, 12, 31).DayNumber - new DateOnly(2026, 11, 14).DayNumber) / 7m;
+        projection.PlatformAnnualEstimated.ShouldBe(Math.Round(2_800 + 1_400 * weeksRemaining, 2));
     }
 
     [Fact]

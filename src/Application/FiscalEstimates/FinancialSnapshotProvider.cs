@@ -67,13 +67,15 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
                 // O singură înregistrare pe lună: venitul din platforme (net de comision) sau, dacă
                 // contabilul a trecut altfel împărțirea cash/card, totalul acela — niciodată amândouă.
                 incomes.Where(i => i.Month == month).Sum(i => i.ComputeVenitTotal()),
-                expenses.Where(e => e.Month == month).Sum(e => e.Amount) + depreciation.Where(e => e.Month == month).Sum(e => e.Amount)))
+                expenses.Where(e => e.Month == month).Sum(e => e.Amount) + depreciation.Where(e => e.Month == month).Sum(e => e.Amount),
+                incomes.Where(i => i.Month == month).Sum(i => i.ComputeVenitTotal())))
             .ToList();
 
         // Luna trecută de contabil pentru perioada de dinainte de RIDElance e totalul ei: înlocuiește
-        // ce avem din platforme, nu se adună peste.
+        // ce avem din platforme, nu se adună peste. TVA-ul acelor luni l-a declarat contabilul de
+        // atunci: baza TVA-ului estimat rămâne doar ce s-a încasat prin RIDElance.
         var months = platformMonths
-            .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses) : m)
+            .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses, m.PlatformIncome) : m)
             .ToList();
 
         decimal recordedPayments = await context.TaxObligations
@@ -83,6 +85,22 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
                 && o.Status == TaxObligationStatus.Platita
                 && AnnualTaxTypes.Contains(o.Type))
             .SumAsync(o => o.AmountDue, cancellationToken);
+
+        decimal recordedVat = await context.TaxObligations
+            .AsNoTracking()
+            .Where(o => o.PfaRegistrationId == pfa.Id
+                && o.PeriodYear == year
+                && o.Status == TaxObligationStatus.Platita
+                && o.Type == TaxObligationType.TvaIntracomunitar)
+            .SumAsync(o => o.AmountDue, cancellationToken);
+
+        // Cota din tabelul de cote (21 = 21%), valabilă la data calculului.
+        decimal? vatPercent = await context.VatRates.AsNoTracking()
+            .Where(r => r.ValidFrom <= effectiveAsOf && (r.ValidTo == null || r.ValidTo >= effectiveAsOf))
+            .OrderByDescending(r => r.ValidFrom)
+            .Select(r => (decimal?)r.Rate)
+            .FirstOrDefaultAsync(cancellationToken);
+        decimal vatRate = vatPercent is decimal percent ? percent / 100m : TaxEngine2026.DefaultVatRate;
 
         DateOnly? accessOn = AccessOn(pfa, profile);
         DateOnly requiredFrom = RequiredFrom(pfa, profile, accessOn);
@@ -123,7 +141,7 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
             coveredFrom = c;
         }
 
-        return new FinancialSnapshot(Guid.NewGuid(), effectiveAsOf, year, requiredFrom, coveredFrom, months, recordedPayments);
+        return new FinancialSnapshot(Guid.NewGuid(), effectiveAsOf, year, requiredFrom, coveredFrom, months, recordedPayments, vatRate, recordedVat);
     }
 
     /// <summary>Ziua în care PFA-ul a intrat în RIDElance (după ora României); <c>null</c> = necunoscută.</summary>
