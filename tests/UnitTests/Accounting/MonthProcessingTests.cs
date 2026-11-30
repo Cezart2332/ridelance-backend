@@ -389,6 +389,9 @@ public sealed class MonthProcessingTests : IDisposable
     [Fact]
     public async Task Declaration_goes_from_generated_to_accepted()
     {
+        // Cu împuternicirea generată, declarația e depusă de împuternicit și nu rămâne nicio notă.
+        await AnafMandateTestData.SeedAsync(_db, _files, _ion, await _db.PfaRegistrations.Where(p => p.Id == _ion).Select(p => p.UserId).SingleAsync());
+
         await GenerateIon();
         Guid d301 = await IonVersion(DeclarationType.D301);
 
@@ -724,7 +727,7 @@ public sealed class MonthProcessingTests : IDisposable
         return (await new GetJobQueryHandler(_db).Handle(new GetJobQuery(started.JobId), CancellationToken.None)).Value;
     }
 
-    private DeclarationFiles Files() => new(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets());
+    private DeclarationFiles Files() => new(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
 
     private DeclarationValidator Validator() => new(_db, new AnafDeclarationXmlService(), _anaf, Files(), _options);
 

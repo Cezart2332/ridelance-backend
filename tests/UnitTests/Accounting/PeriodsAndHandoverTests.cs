@@ -617,7 +617,7 @@ public sealed class PeriodsAndHandoverTests : IDisposable
             new ExportInventoryQueryHandler(_db, exporter));
     }
 
-    private DeclarationFiles Files() => new(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets());
+    private DeclarationFiles Files() => new(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
 
     private Task<Result<AccountingPeriodDto>> Close(string period) =>
         new ClosePeriodCommandHandler(_db, User()).Handle(new ClosePeriodCommand(_pfa, period), CancellationToken.None);

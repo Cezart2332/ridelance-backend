@@ -116,6 +116,41 @@ public sealed class VatRegistrationTests : IDisposable
         content.ToArray().ShouldBe(AnafMandateTestData.Pdf);
     }
 
+    /// <summary>Declarațiile lunare: tot împuternicitul, dar cine e pe PFAlone și le depune singur rămâne titular.</summary>
+    [Fact]
+    public async Task Monthly_declarations_are_filed_by_the_representative_except_for_self_managed_pfas()
+    {
+        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
+
+        Application.Abstractions.Anaf.AnafTaxpayer full = (await files.DeclarantAsync(_pfa, CancellationToken.None))!;
+        (full.DeclarantLastName, full.DeclarantFirstName, full.DeclarantFunction).ShouldBe(("Ionescu", "Maria", "IMPUTERNICIT"));
+        full.Representative!.Cif.ShouldBe("2800101410015");
+        (full.Cui, full.Name).ShouldBe(("12345674", "POPESCU ION PFA"));
+        full.NoteWith(null).ShouldBeNull();
+
+        OnboardingSignatureDocument slot = await _db.OnboardingSignatureDocuments.SingleAsync(d => d.DocumentId == _mandate);
+        _db.OnboardingSignatureDocuments.Remove(slot);
+        await _db.SaveChangesAsync();
+        Application.Abstractions.Anaf.AnafTaxpayer withoutAct = (await files.DeclarantAsync(_pfa, CancellationToken.None))!;
+        withoutAct.DeclarantFunction.ShouldBe("TITULAR");
+        withoutAct.Representative.ShouldBeNull();
+        withoutAct.NoteWith("Corecție.").ShouldBe(
+            "Corecție. Generată pe titular. Pentru depunerea prin împuternicit: lipsesc împuternicirea ANAF a clientului (nu a fost generată).");
+
+        Guid userId = await _db.PfaRegistrations.Where(p => p.Id == _pfa).Select(p => p.UserId).SingleAsync();
+        _db.UserSubscriptions.Add(new Domain.Payments.UserSubscription
+        {
+            Id = Guid.NewGuid(),
+            UserId = userId,
+            Plan = Domain.Payments.SubscriptionPlan.PfaAlone,
+            Status = Domain.Payments.SubscriptionStatus.Active,
+        });
+        await _db.SaveChangesAsync();
+        Application.Abstractions.Anaf.AnafTaxpayer alone = (await files.DeclarantAsync(_pfa, CancellationToken.None))!;
+        alone.DeclarantFunction.ShouldBe("TITULAR");
+        alone.MissingMandate.ShouldBeNull();
+    }
+
     /// <summary>Semnătura clientului nu ține cererea pe loc; doar lipsa împuternicirii o oprește.</summary>
     [Fact]
     public async Task An_unsigned_mandate_does_not_block_the_request_but_a_missing_one_does()
@@ -149,7 +184,7 @@ public sealed class VatRegistrationTests : IDisposable
         options.Value.LastName = null;
         options.Value.Cnp = " ";
         options.Value.Phone = "0722";
-        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets());
+        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
         var settings = new UpdatePfaSettingsCommandHandler(_db, new FixedUser(_accountant), Options.Create(new AccountingOptions()));
         var service = new VatRegistrationService(_db, files, new D700Xml(), _anaf, settings, options);
 
@@ -305,7 +340,7 @@ public sealed class VatRegistrationTests : IDisposable
         _db.PfaAccountingEngagements.Add(new PfaAccountingEngagement { Id = Guid.NewGuid(), PfaRegistrationId = _pfa, StartDate = new DateOnly(2026, 1, 1), Status = EngagementStatus.Active });
         _db.TaxRules.AddRange(Application.Accounting.Tax.TaxRuleSeed.Rules);
         await _db.SaveChangesAsync();
-        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets());
+        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
         var validator = new DeclarationValidator(_db, new AnafDeclarationXmlService(), _anaf, files, Options.Create(new AccountingOptions()));
 
         JobRef job = (await new StartMonthJobCommandHandler(_db, new FixedUser(_accountant))
@@ -336,7 +371,7 @@ public sealed class VatRegistrationTests : IDisposable
 
     private VatRegistrationService Service()
     {
-        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets());
+        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
         var settings = new UpdatePfaSettingsCommandHandler(_db, new FixedUser(_accountant), Options.Create(new AccountingOptions()));
         return new VatRegistrationService(_db, files, new D700Xml(), _anaf, settings, AnafMandateTestData.Mandatar());
     }

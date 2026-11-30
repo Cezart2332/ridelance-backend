@@ -1,3 +1,4 @@
+using Application.Abstractions.Anaf;
 using Application.Abstractions.Authentication;
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
@@ -179,6 +180,7 @@ internal sealed class DeclarationActions(
         }
 
         string text = reason.Trim();
+        AnafTaxpayer? declarant = await files.DeclarantAsync(declaration.PfaRegistrationId, cancellationToken, declaration.Period);
         var version = new DeclarationVersion
         {
             Id = Guid.NewGuid(),
@@ -187,7 +189,7 @@ internal sealed class DeclarationActions(
             Kind = DeclarationVersionKind.Rectificative,
             Status = DeclarationStatus.Generated,
             RectificationReason = text,
-            StatusHistoryJson = AccountingJson.Serialize(new[] { new Months.StatusHistoryRecord(null, DeclarationStatus.Generated, DateTime.UtcNow, userId, text) }),
+            StatusHistoryJson = AccountingJson.Serialize(new[] { new Months.StatusHistoryRecord(null, DeclarationStatus.Generated, DateTime.UtcNow, userId, declarant?.NoteWith(text) ?? text) }),
             CreatedByUserId = userId,
             CreatedAtUtc = DateTime.UtcNow,
         };
@@ -198,7 +200,7 @@ internal sealed class DeclarationActions(
             declaration,
             version,
             draft.Value,
-            await files.TaxpayerAsync(declaration.PfaRegistrationId, cancellationToken, declaration.Period),
+            declarant,
             await db.AnafDeclarationSchemas.AsNoTracking().ToListAsync(cancellationToken),
             DeclarationContent.XmlBlocker(declaration.Type, version.Kind, options.Value.D100CorrectionProcedure),
             cancellationToken);
@@ -286,6 +288,7 @@ internal sealed class DeclarationActions(
             return draft;
         }
 
+        AnafTaxpayer? declarant = await files.DeclarantAsync(declaration.PfaRegistrationId, cancellationToken, declaration.Period);
         decimal before = version.Amount;
         DeclarationStatus from = version.Status;
         await DeclarationContent.ApplyAsync(
@@ -294,11 +297,11 @@ internal sealed class DeclarationActions(
             declaration,
             version,
             draft.Value,
-            await files.TaxpayerAsync(declaration.PfaRegistrationId, cancellationToken, declaration.Period),
+            declarant,
             await db.AnafDeclarationSchemas.AsNoTracking().ToListAsync(cancellationToken),
             DeclarationContent.XmlBlocker(declaration.Type, version.Kind, options.Value.D100CorrectionProcedure),
             cancellationToken);
-        DeclarationStateMachine.Move(version, DeclarationStatus.Generated, userId, note);
+        DeclarationStateMachine.Move(version, DeclarationStatus.Generated, userId, declarant?.NoteWith(note) ?? note);
         Audit(version, "REGENERATE", new { status = from, amount = before }, new { status = DeclarationStatus.Generated, amount = version.Amount }, note, userId);
         await db.SaveChangesAsync(cancellationToken);
         return Result.Success();

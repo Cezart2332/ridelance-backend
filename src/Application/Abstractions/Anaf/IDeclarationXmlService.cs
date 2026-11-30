@@ -4,14 +4,16 @@ using Domain.Accounting;
 namespace Application.Abstractions.Anaf;
 
 /// <summary>
-/// Datele de identificare ale PFA-ului din antetul declarației. Declarantul e titularul (spec §6
-/// pct. 11: semnarea ca împuternicit e DE CONFIRMAT).
+/// Datele de identificare ale PFA-ului din antetul declarației și cine o depune: împuternicitul
+/// RIDElance sau, dacă depune singur (PFAlone) ori lipsește împuternicirea, titularul.
 /// </summary>
 /// <param name="Iban">Contul (D301). Nu se păstrează în snapshot, doar în XML-ul criptat.</param>
 /// <param name="VatCode">
 /// Codul de TVA art. 317 (<c>RO51321900</c>), din Setări contabilitate; poate diferi de „RO” + CUI.
 /// D390 cere „codul de înregistrare în scopuri de TVA”, deci acesta, nu CUI-ul.
 /// </param>
+/// <param name="Representative">Împuternicitul; <c>null</c> = depune titularul.</param>
+/// <param name="MissingMandate">Ce lipsește ca să depună împuternicitul; <c>null</c> dacă nu lipsește nimic.</param>
 public sealed record AnafTaxpayer(
     string Cui,
     string Name,
@@ -21,7 +23,29 @@ public sealed record AnafTaxpayer(
     string DeclarantFunction,
     string? BankName,
     string? Iban,
-    string? VatCode = null);
+    string? VatCode = null,
+    AnafRepresentative? Representative = null,
+    string? MissingMandate = null)
+{
+    /// <summary>Nota din istoricul declarației: de ce a ieșit pe titular, pe lângă textul dat.</summary>
+    public string? NoteWith(string? text)
+    {
+        if (MissingMandate is null)
+        {
+            return text;
+        }
+
+        string holder = $"Generată pe titular. Pentru depunerea prin împuternicit: {MissingMandate}";
+        return string.IsNullOrWhiteSpace(text) ? holder : $"{text.Trim()} {holder}";
+    }
+}
+
+/// <summary>
+/// Împuternicitul care depune. D100 îl are cu datele lui (secțiunea C); D301 și D390 nu au unde, acolo
+/// apare doar ca declarant, cu funcția de împuternicit.
+/// </summary>
+/// <param name="Cif">CNP-ul împuternicitului.</param>
+public sealed record AnafRepresentative(string Cif, string Name, string Address, string? Phone, string? Email);
 
 /// <summary>O linie a declarației, cu documentul din care vine (D301: numărul și data facturii).</summary>
 public sealed record AnafDeclarationLine(

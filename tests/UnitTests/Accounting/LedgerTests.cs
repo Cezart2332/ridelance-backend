@@ -959,7 +959,7 @@ public sealed partial class LedgerTests : IDisposable
     private async Task<Paged<LedgerEntryDto>> List(LedgerEntryStatus? status = null, LedgerSource? source = null, int pageSize = 25) =>
         (await new ListLedgerQueryHandler(_db).Handle(new ListLedgerQuery(_pfa, null, null, status, null, source, 1, pageSize), CancellationToken.None)).Value;
 
-    private DeclarationFiles Files() => new(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets());
+    private DeclarationFiles Files() => new(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
 
     private void Transaction(decimal amount, string? counterparty, string? details, DateOnly? date = null, string? iban = null)
     {

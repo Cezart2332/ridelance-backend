@@ -25,6 +25,15 @@ internal static class AnafTestSupport
         "RO49AAAA1B31007593840000",
         "RO12345674");
 
+    /// <summary>Ion, cu declarația depusă de împuternicitul RIDElance.</summary>
+    public static readonly AnafTaxpayer IonByRepresentative = Ion with
+    {
+        DeclarantLastName = "Ionescu",
+        DeclarantFirstName = "Maria",
+        DeclarantFunction = "IMPUTERNICIT",
+        Representative = new AnafRepresentative("2800101410015", "Ionescu Maria", "Str. Exemplu nr. 1, Bucuresti, sector 1", "0722123456", "maria@ridelance.ro"),
+    };
+
     public static AnafDeclarationInput Input(DeclarationType type) => type switch
     {
         DeclarationType.D100 => new(type, Period, false, Ion,

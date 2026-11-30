@@ -110,7 +110,7 @@ public sealed class PostgresQueryTranslationTests
                 .Options,
             new Events());
         var xml = new AnafDeclarationXmlService();
-        var files = new DeclarationFiles(db, xml, new MemoryFiles(), new PlainSecrets());
+        var files = new DeclarationFiles(db, xml, new MemoryFiles(), new PlainSecrets(), AnafMandateTestData.Mandatar());
         var validator = new DeclarationValidator(db, xml, new FakeAnafValidator(), files, Options.Create(new AccountingOptions()));
         var actions = new DeclarationActions(db, files, validator, Options.Create(new AccountingOptions()));
         var missing = Guid.NewGuid();
@@ -259,7 +259,7 @@ public sealed class PostgresQueryTranslationTests
             .Value.Cui.ShouldBe("12345674");
 
         var exporter = new Infrastructure.Accounting.RegisterExporter();
-        var files = new DeclarationFiles(db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets());
+        var files = new DeclarationFiles(db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets(), AnafMandateTestData.Mandatar());
         var refQuery = new Application.Accounting.FiscalRegister.GetRefQueryHandler(db);
         JobRef job = (await new Application.Accounting.Handover.StartHandoverPackageCommandHandler(db, new UserOf(user.Id))
             .Handle(new Application.Accounting.Handover.StartHandoverPackageCommand(pfa.Id), CancellationToken.None)).Value;
@@ -314,7 +314,7 @@ public sealed class PostgresQueryTranslationTests
 
         // e-Factura: lista mesajelor unui PFA (unul care nu există → PfaNotFound) și conexiunea ANAF.
         var anaf = new Application.Accounting.Anaf.AnafEFacturaService(
-            db, new NoAnaf(), new PlainSecrets(), new DeclarationFiles(db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets()),
+            db, new NoAnaf(), new PlainSecrets(), new DeclarationFiles(db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets(), AnafMandateTestData.Mandatar()),
             Microsoft.Extensions.Logging.Abstractions.NullLogger<Application.Accounting.Anaf.AnafEFacturaService>.Instance);
         (await new Application.Accounting.Anaf.GetPfaEFacturaQueryHandler(db, anaf)
             .Handle(new Application.Accounting.Anaf.GetPfaEFacturaQuery(Guid.NewGuid()), CancellationToken.None)).IsFailure.ShouldBeTrue();

@@ -235,7 +235,7 @@ public sealed class SpvTests : IDisposable
     private SpvService Service()
     {
         var xml = new AnafDeclarationXmlService();
-        var files = new DeclarationFiles(_db, xml, _files, new PlainSecrets());
+        var files = new DeclarationFiles(_db, xml, _files, new PlainSecrets(), AnafMandateTestData.Mandatar());
         var validator = new DeclarationValidator(_db, xml, new FakeAnafValidator(), files, Options.Create(new AccountingOptions()));
         return new SpvService(_db, files, new DeclarationActions(_db, files, validator, Options.Create(new AccountingOptions())));
     }

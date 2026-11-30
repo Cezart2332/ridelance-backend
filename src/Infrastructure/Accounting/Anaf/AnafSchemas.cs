@@ -32,6 +32,13 @@ internal static class AnafSchemaCorrections
             "cod_oblig 634 (impozit pe comisioanele nerezidenților): în structura D100 (poz. 16) și în validatorul D100, lipsă din enumerarea XSD-ului.",
             schema => AddEnumeration(schema, "Int_listaCodObligSType", "634")),
         new(
+            D100V2,
+            "cifR, denR, adrR, telR, faxR, emailR (secțiunea C, împuternicit): în structura D100 (poz. 11b–11h) și în validatorul D100 din 2024, lipsă din XSD.",
+            schema => AddAttributes(
+                schema,
+                "cui",
+                [("cifR", "CifSType"), ("denR", "Str200"), ("adrR", "Str1000"), ("telR", "Str15"), ("faxR", "Str15"), ("emailR", "Email200SType")])),
+        new(
             D301V1,
             "temei = 0 („nu s-a bifat”, declarație inițială): permis de structura D301 (nr. crt. 5b), XSD-ul cere 1–2.",
             schema =>
@@ -60,6 +67,19 @@ internal static class AnafSchemaCorrections
 
     private static XElement? Named(XElement schema, string kind, string name) =>
         schema.Descendants(Xs + kind).FirstOrDefault(element => (string?)element.Attribute("name") == name);
+
+    /// <summary>Atribute opționale, pe elementul care are deja atributul <paramref name="sibling"/>.</summary>
+    private static void AddAttributes(XElement schema, string sibling, IEnumerable<(string Name, string Type)> attributes)
+    {
+        XElement? owner = Named(schema, "attribute", sibling)?.Parent;
+        foreach ((string name, string type) in attributes.Where(_ => owner is not null))
+        {
+            if (Named(schema, "attribute", name) is null)
+            {
+                owner!.Add(new XElement(Xs + "attribute", new XAttribute("name", name), new XAttribute("type", type)));
+            }
+        }
+    }
 
     private static void AddEnumeration(XElement schema, string simpleType, string value)
     {

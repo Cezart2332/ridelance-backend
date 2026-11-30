@@ -63,6 +63,16 @@ internal sealed class D100MapperV2 : IDeclarationXmlMapper
             Adresa = AnafFormat.Text(input.Taxpayer.Address),
             TotalPlataA = Checksum([obligation]),
         };
+        if (input.Taxpayer.Representative is { } representative)
+        {
+            // Secțiunea C, „Date de identificare împuternicit” (poz. 11b–11h).
+            declaration.CifR = representative.Cif;
+            declaration.DenR = AnafFormat.Text(representative.Name);
+            declaration.AdrR = AnafFormat.Text(representative.Address);
+            declaration.TelR = representative.Phone;
+            declaration.EmailR = representative.Email;
+        }
+
         declaration.Obligatie.Add(obligation);
         return AnafFormat.Serialize(declaration, Namespace);
     }

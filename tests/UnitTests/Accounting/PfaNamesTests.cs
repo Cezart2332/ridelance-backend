@@ -42,7 +42,7 @@ public sealed class PfaNamesTests
         db.PfaRegistrations.Add(pfa);
         await db.SaveChangesAsync();
 
-        Application.Abstractions.Anaf.AnafTaxpayer taxpayer = (await new DeclarationFiles(db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets())
+        Application.Abstractions.Anaf.AnafTaxpayer taxpayer = (await new DeclarationFiles(db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets(), AnafMandateTestData.Mandatar())
             .TaxpayerAsync(pfa.Id, CancellationToken.None))!;
 
         taxpayer.Name.ShouldBe("testr test PFA");

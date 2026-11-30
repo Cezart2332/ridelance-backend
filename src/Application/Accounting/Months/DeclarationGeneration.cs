@@ -55,7 +55,7 @@ internal static class DeclarationGeneration
         }
 
         List<AnafDeclarationSchema> schemas = await db.AnafDeclarationSchemas.AsNoTracking().ToListAsync(cancellationToken);
-        AnafTaxpayer? taxpayer = await files.TaxpayerAsync(pfa.Id, cancellationToken, data.Period);
+        AnafTaxpayer? taxpayer = await files.DeclarantAsync(pfa.Id, cancellationToken, data.Period);
         var generated = new List<string>();
         var waiting = new List<string>();
         foreach (DeclarationCalculation calculation in result.Declarations.Values.Where(c => c.Applicable && !existing.Contains(c.Type)))
@@ -74,7 +74,7 @@ internal static class DeclarationGeneration
                 VersionNo = 1,
                 Kind = DeclarationVersionKind.Initial,
                 Status = DeclarationStatus.Generated,
-                StatusHistoryJson = AccountingJson.Serialize(new[] { new StatusHistoryRecord(null, DeclarationStatus.Generated, DateTime.UtcNow, userId, null) }),
+                StatusHistoryJson = AccountingJson.Serialize(new[] { new StatusHistoryRecord(null, DeclarationStatus.Generated, DateTime.UtcNow, userId, taxpayer?.NoteWith(null)) }),
                 CreatedByUserId = userId,
                 CreatedAtUtc = DateTime.UtcNow,
             };

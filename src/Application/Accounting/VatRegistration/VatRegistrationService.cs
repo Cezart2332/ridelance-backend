@@ -93,9 +93,6 @@ internal sealed class VatRegistrationService(
     ICommandHandler<UpdatePfaSettingsCommand, PfaAccountingSettingsDto> settings,
     IOptions<AnafMandatarOptions> mandatarOptions)
 {
-    /// <summary>Calitatea în care semnează omul RIDElance.</summary>
-    public const string RepresentativeFunction = "IMPUTERNICIT";
-
     /// <summary>Stările în care cererea încă se poate regenera din datele actuale.</summary>
     private static readonly VatRegistrationStatus[] Open =
     [
@@ -171,7 +168,7 @@ internal sealed class VatRegistrationService(
             D700Snapshot snapshot = representative is null
                 ? new D700Snapshot(taxpayer.Cui, taxpayer.Name, taxpayer.DeclarantLastName, taxpayer.DeclarantFirstName, taxpayer.DeclarantFunction)
                 : new D700Snapshot(
-                    taxpayer.Cui, taxpayer.Name, mandatar.LastName!.Trim(), mandatar.FirstName!.Trim(), RepresentativeFunction, representative, mandateDocumentId);
+                    taxpayer.Cui, taxpayer.Name, mandatar.LastName!.Trim(), mandatar.FirstName!.Trim(), AnafRepresentation.Function, representative, mandateDocumentId);
             byte[] content = xml.Build(new D700Content(
                 request.Period, snapshot.Cui, snapshot.Name, snapshot.DeclarantLastName, snapshot.DeclarantFirstName, snapshot.DeclarantFunction, representative));
             Document document = await files.StoreAsync(pfaId, content, $"D700_{taxpayer.Cui}_{request.Period}.xml", "application/xml", cancellationToken);
@@ -403,65 +400,21 @@ internal sealed class VatRegistrationService(
             .OrderByDescending(r => r.CreatedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
 
-    /// <summary>
-    /// Împuternicitul și actul lui: datele omului RIDElance vin din configurarea serverului
-    /// (<c>AnafMandatar</c>, aceleași ca pe împuternicire), iar numărul și data actului din
-    /// împuternicirea generată la onboarding. Al treilea element spune ce lipsește.
-    /// </summary>
-    /// <remarks>
-    /// Semnătura clientului pe împuternicire NU e o condiție aici: semnarea e alt pas al
-    /// onboardingului, cu ritmul lui, iar cererea de cod TVA nu are de ce să aștepte după el. Se
-    /// atașează documentul din pachet, în starea în care e.
-    /// </remarks>
+    /// <summary>Secțiunea III, din împuternicitul comun tuturor declarațiilor (<see cref="AnafRepresentation"/>).</summary>
     private async Task<(D700Representative? Representative, Guid? MandateDocumentId, string? Missing)> RepresentativeAsync(
         Guid pfaId, CancellationToken cancellationToken)
     {
-        AnafMandatarOptions mandatar = mandatarOptions.Value;
-        List<string> missing = [];
-        void Require(string? value, string what)
+        (AnafMandate? mandate, string? missing) = await AnafRepresentation.FindAsync(db, mandatarOptions.Value, pfaId, cancellationToken);
+        if (mandate is null)
         {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                missing.Add(what);
-            }
+            return (null, null, missing);
         }
 
-        Require(mandatar.LastName, "numele împuternicitului (ANAF_MANDATAR_LAST_NAME)");
-        Require(mandatar.FirstName, "prenumele împuternicitului (ANAF_MANDATAR_FIRST_NAME)");
-        Require(mandatar.Cnp, "CNP-ul împuternicitului (ANAF_MANDATAR_CNP)");
-        Require(mandatar.Domicile, "domiciliul împuternicitului (ANAF_MANDATAR_DOMICILE)");
-        string? phone = string.IsNullOrWhiteSpace(mandatar.Phone) ? null : new string([.. mandatar.Phone.Where(char.IsDigit)]);
-        if (phone is { Length: not 10 })
-        {
-            missing.Add("telefonul împuternicitului trebuie să aibă 10 cifre (ANAF_MANDATAR_PHONE)");
-        }
-
-        var mandate = await db.OnboardingSignatureDocuments.AsNoTracking()
-            .Where(d => d.Packet.PfaRegistrationId == pfaId && d.Type == SignatureDocumentType.PowerOfAttorneyAnaf)
-            .Select(d => new { d.Label, d.DocumentId })
-            .FirstOrDefaultAsync(cancellationToken);
-        DateTime? issuedAt = mandate?.DocumentId is { } documentId
-            ? await db.Documents.AsNoTracking().Where(d => d.Id == documentId).Select(d => d.IssuedAtUtc ?? d.UploadedAtUtc).FirstOrDefaultAsync(cancellationToken)
-            : null;
-        if (mandate is null || string.IsNullOrWhiteSpace(mandate.Label) || mandate.DocumentId is null || issuedAt is null)
-        {
-            missing.Add("împuternicirea ANAF a clientului (nu a fost generată)");
-        }
-
-        if (missing.Count > 0)
-        {
-            return (null, null, $"lipsesc {string.Join("; ", missing)}.");
-        }
-
-        var representative = new D700Representative(
-            ActNumber(mandate!.Label!),
-            DateOnly.FromDateTime(AccountingPeriod.ToRomania(issuedAt!.Value)),
-            string.Join(' ', mandatar.LastName!.Trim(), mandatar.FirstName!.Trim()),
-            mandatar.Cnp!.Trim(),
-            mandatar.Domicile!.Trim(),
-            string.IsNullOrWhiteSpace(mandatar.Email) ? null : mandatar.Email.Trim(),
-            phone);
-        return (representative, mandate.DocumentId, null);
+        AnafRepresentative person = mandate.Representative;
+        return (
+            new D700Representative(ActNumber(mandate.ActLabel), mandate.ActDate, person.Name, person.Cif, person.Address, person.Email, person.Phone),
+            mandate.DocumentId,
+            null);
     }
 
     /// <summary>

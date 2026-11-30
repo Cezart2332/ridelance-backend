@@ -19,10 +19,13 @@ public sealed class AnafValidatorIntegrationTests
     private static readonly string? BaseUrl = Environment.GetEnvironmentVariable("RIDELANCE_ANAF_VALIDATOR_URL");
 
     [Theory]
-    [InlineData(DeclarationType.D100, "v2-20220224", AnafSchemaCorrections.D100V2)]
-    [InlineData(DeclarationType.D301, "v1-20200130", AnafSchemaCorrections.D301V1)]
-    [InlineData(DeclarationType.D390, "v3-20210212", AnafSchemaCorrections.D390V3)]
-    public async Task Ion_declarations_pass_the_anaf_validator(DeclarationType type, string schemaVersion, string xsd)
+    [InlineData(DeclarationType.D100, "v2-20220224", AnafSchemaCorrections.D100V2, false)]
+    [InlineData(DeclarationType.D301, "v1-20200130", AnafSchemaCorrections.D301V1, false)]
+    [InlineData(DeclarationType.D390, "v3-20210212", AnafSchemaCorrections.D390V3, false)]
+    [InlineData(DeclarationType.D100, "v2-20220224", AnafSchemaCorrections.D100V2, true)]
+    [InlineData(DeclarationType.D301, "v1-20200130", AnafSchemaCorrections.D301V1, true)]
+    [InlineData(DeclarationType.D390, "v3-20210212", AnafSchemaCorrections.D390V3, true)]
+    public async Task Ion_declarations_pass_the_anaf_validator(DeclarationType type, string schemaVersion, string xsd, bool byRepresentative)
     {
         if (string.IsNullOrWhiteSpace(BaseUrl))
         {
@@ -30,7 +33,8 @@ public sealed class AnafValidatorIntegrationTests
         }
 
         var service = new AnafDeclarationXmlService();
-        byte[] xml = service.Build(schemaVersion, AnafTestSupport.Input(type));
+        AnafDeclarationInput input = AnafTestSupport.Input(type);
+        byte[] xml = service.Build(schemaVersion, byRepresentative ? input with { Taxpayer = AnafTestSupport.IonByRepresentative } : input);
         service.ValidateSchema(xsd, xml).ShouldBeEmpty();
 
         using var http = new HttpClient();

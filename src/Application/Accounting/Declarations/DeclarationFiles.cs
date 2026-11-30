@@ -7,9 +7,12 @@ using Application.Accounting.Documents;
 using Application.Accounting.Months;
 using Application.Accounting.Pfas;
 using Application.Documents.ExtractedFields;
+using Application.Payments;
+using Application.PfaRegistrations.Onboarding.AnafMandate;
 using Domain.Accounting;
 using Domain.Documents;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Application.Accounting.Declarations;
 
@@ -21,12 +24,13 @@ internal sealed class DeclarationFiles(
     IApplicationDbContext db,
     IDeclarationXmlService xml,
     IFileEncryptionService files,
-    ISecretProtector secrets)
+    ISecretProtector secrets,
+    IOptions<AnafMandatarOptions> mandatar)
 {
-    /// <summary>Titularul PFA-ului, declarantul din antet.</summary>
+    /// <summary>Titularul PFA-ului, declarantul din antet când depune singur.</summary>
     public const string DeclarantFunction = "TITULAR";
 
-    /// <summary>Datele din antet, cu IBAN-ul decriptat; <c>null</c> dacă PFA-ul nu există.</summary>
+    /// <summary>Datele din antet, pe titular, cu IBAN-ul decriptat; <c>null</c> dacă PFA-ul nu există.</summary>
     /// <param name="period">Luna declarației: codul de TVA art. 317 e cel valabil la sfârșitul ei.</param>
     public async Task<AnafTaxpayer?> TaxpayerAsync(Guid pfaId, CancellationToken cancellationToken, string? period = null)
     {
@@ -68,6 +72,30 @@ internal sealed class DeclarationFiles(
             BankName: pfa.BankName?.Trim(),
             Iban: SensitiveFieldProtection.TryUnprotect(secrets, pfa.Iban)?.Replace(" ", string.Empty, StringComparison.Ordinal),
             VatCode: await Art317VatCodeAsync(pfaId, period, cancellationToken));
+    }
+
+    /// <summary>
+    /// Antetul cu cel care depune: împuternicitul RIDElance, ca la D700. PFAlone își depune singur
+    /// declarațiile, deci rămâne titularul; la fel când lipsesc datele împuternicitului sau actul lui.
+    /// </summary>
+    public async Task<AnafTaxpayer?> DeclarantAsync(Guid pfaId, CancellationToken cancellationToken, string? period = null)
+    {
+        AnafTaxpayer? holder = await TaxpayerAsync(pfaId, cancellationToken, period);
+        if (holder is null || await PlanAccess.SelfManagedPfaIds(db).AnyAsync(id => id == pfaId, cancellationToken))
+        {
+            return holder;
+        }
+
+        (AnafMandate? mandate, string? missing) = await AnafRepresentation.FindAsync(db, mandatar.Value, pfaId, cancellationToken);
+        return mandate is null
+            ? holder with { MissingMandate = missing }
+            : holder with
+            {
+                DeclarantLastName = mandate.LastName,
+                DeclarantFirstName = mandate.FirstName,
+                DeclarantFunction = AnafRepresentation.Function,
+                Representative = mandate.Representative,
+            };
     }
 
     private async Task<string?> Art317VatCodeAsync(Guid pfaId, string? period, CancellationToken cancellationToken)

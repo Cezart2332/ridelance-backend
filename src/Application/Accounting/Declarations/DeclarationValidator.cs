@@ -99,7 +99,7 @@ internal sealed class DeclarationValidator(
             }
         }
 
-        AnafTaxpayer? taxpayer = await files.TaxpayerAsync(declaration.PfaRegistrationId, cancellationToken, declaration.Period);
+        AnafTaxpayer? taxpayer = await files.DeclarantAsync(declaration.PfaRegistrationId, cancellationToken, declaration.Period);
         if (taxpayer is not null)
         {
             ridelance.AddRange(CheckTaxpayer(declaration.Type, taxpayer));

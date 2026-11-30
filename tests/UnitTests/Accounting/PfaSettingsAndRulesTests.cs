@@ -154,7 +154,7 @@ public sealed class PfaSettingsAndRulesTests : IDisposable
     [Fact]
     public async Task Cash_activation_needs_verification_and_the_fiscal_evidence()
     {
-        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets());
+        var files = new DeclarationFiles(_db, new AnafDeclarationXmlService(), new MemoryFiles(), new PlainSecrets(), AnafMandateTestData.Mandatar());
         var transition = new TransitionCashCommandHandler(_db, User());
 
         (await transition.Handle(new TransitionCashCommand(_ion, new CashTransitionRequest(CashRegisterStatus.Active, "Direct", null)), CancellationToken.None))

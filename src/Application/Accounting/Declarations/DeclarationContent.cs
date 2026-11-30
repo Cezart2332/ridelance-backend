@@ -90,7 +90,7 @@ internal static class DeclarationContent
         previous.ForEach(line => line.SupersededAtUtc = now);
 
         AnafDeclarationSchema? schema = DeclarationFiles.PickSchema(schemas, declaration.Type, declaration.Period);
-        var snapshot = new DeclarationSnapshot(draft.Input, draft.Calculation, taxpayer is null ? null : taxpayer with { Iban = null }, now);
+        var snapshot = new DeclarationSnapshot(draft.Input, draft.Calculation, taxpayer is null ? null : taxpayer with { Iban = null, Representative = null, MissingMandate = null }, now);
         version.Amount = draft.Calculation.Total;
         version.SnapshotJson = AccountingJson.Serialize(snapshot);
         version.SchemaId = schema?.Id;

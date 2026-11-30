@@ -299,7 +299,7 @@ public sealed class AnafEFacturaTests : IDisposable
     }
 
     private AnafEFacturaService Service() =>
-        new(_db, _anaf, new PrefixSecrets(), new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets()), NullLogger<AnafEFacturaService>.Instance);
+        new(_db, _anaf, new PrefixSecrets(), new DeclarationFiles(_db, new AnafDeclarationXmlService(), _files, new PlainSecrets(), AnafMandateTestData.Mandatar()), NullLogger<AnafEFacturaService>.Instance);
 
     private static AnafEFacturaClient HttpClient(Scripted handler) => new(
         new HttpClient(handler),

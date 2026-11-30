@@ -159,7 +159,7 @@ public sealed class AccountingE2ESeed
         await db.SaveChangesAsync();
         var vat = new VatRegistrationService(
             db,
-            new DeclarationFiles(db, new AnafDeclarationXmlService(), files, secrets),
+            new DeclarationFiles(db, new AnafDeclarationXmlService(), files, secrets, AnafMandateTestData.Mandatar()),
             new D700Xml(),
             new FakeAnafValidator(),
             new UpdatePfaSettingsCommandHandler(db, new SeedUser(Accountant), Options.Create(new AccountingOptions())),

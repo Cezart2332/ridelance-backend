@@ -18,6 +18,8 @@ public sealed class AnafDeclarationXmlTests
     private static readonly XNamespace D301 = D301MapperV1.Namespace;
     private static readonly XNamespace D390 = D390MapperV3.Namespace;
 
+    private static readonly string[] RepresentativeAttributes = ["cifR", "denR", "adrR", "telR", "emailR"];
+
     private readonly AnafDeclarationXmlService _service = new();
 
     [Theory]
@@ -78,6 +80,41 @@ public sealed class AnafDeclarationXmlTests
         ]);
         sections[0].Attribute("data_doc")!.Value.ShouldBe("31.08.2026");
         (sections[0].Attribute("tip_valuta")!.Value, sections[0].Attribute("curs_valutar")!.Value).ShouldBe(("RON", "1"));
+    }
+
+    /// <summary>
+    /// Ca la D700, depune împuternicitul. D100 îi are datele (secțiunea C); D301 și D390 nu au câmpuri
+    /// pentru el (validatorul le respinge), deci apare doar ca declarant.
+    /// </summary>
+    [Theory]
+    [InlineData(DeclarationType.D100, "v2-20220224", AnafSchemaCorrections.D100V2, "nume_declar", "functie_declar")]
+    [InlineData(DeclarationType.D301, "v1-20200130", AnafSchemaCorrections.D301V1, "nume_declarant", "functia_declarant")]
+    [InlineData(DeclarationType.D390, "v3-20210212", AnafSchemaCorrections.D390V3, "nume_declar", "functie_declar")]
+    public void The_representative_files_the_declaration(DeclarationType type, string version, string xsd, string name, string function)
+    {
+        AnafDeclarationInput input = AnafTestSupport.Input(type) with { Taxpayer = AnafTestSupport.IonByRepresentative };
+
+        byte[] xml = _service.Build(version, input);
+        XElement root = XDocument.Parse(Encoding.UTF8.GetString(xml)).Root!;
+
+        ((string?)root.Attribute(name), (string?)root.Attribute(function)).ShouldBe(("Ionescu", "IMPUTERNICIT"));
+        _service.ValidateSchema(xsd, xml).ShouldBeEmpty();
+        _service.VerifyContent(version, input, xml).ShouldBeEmpty();
+        string?[] person = [.. RepresentativeAttributes.Select(attribute => (string?)root.Attribute(attribute))];
+        string?[] expected = type == DeclarationType.D100
+            ? ["2800101410015", "Ionescu Maria", "Str. Exemplu nr. 1, Bucuresti, sector 1", "0722123456", "maria@ridelance.ro"]
+            : [null, null, null, null, null];
+        person.ShouldBe(expected);
+    }
+
+    /// <summary>XSD-ul publicat nu are secțiunea C, deși validatorul ANAF o acceptă; de aceea e corectat.</summary>
+    [Fact]
+    public void The_published_d100_schema_lacks_the_representative()
+    {
+        byte[] xml = _service.Build("v2-20220224", AnafTestSupport.Input(DeclarationType.D100) with { Taxpayer = AnafTestSupport.IonByRepresentative });
+
+        AnafDeclarationXmlService.Validate(AnafSchemas.Load(AnafSchemaCorrections.D100V2, corrected: false), xml)
+            .Select(message => message.Field).ShouldContain("cifR");
     }
 
     [Fact]
