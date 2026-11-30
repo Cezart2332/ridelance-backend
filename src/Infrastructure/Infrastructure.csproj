@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <!-- XSD-urile oficiale ANAF (spec contabilitate B4), citite din assembly după calea lor. -->
+    <EmbeddedResource Include="Invoicing\Assets\logo.svg" LogicalName="Invoicing/logo.svg" />
     <EmbeddedResource Include="Accounting\Anaf\Schemas\**\*.xsd.xml" LogicalName="Anaf/Schemas/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

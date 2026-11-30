@@ -1,27 +1,38 @@
 using Application.Abstractions.Data;
 using Application.Abstractions.Services;
+using Application.Payments.Invoicing;
 using Domain.Payments;
 using Domain.PfaRegistrations;
 using Domain.Users;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Infrastructure.Invoicing;
 
 /// <summary>
-/// Issues Oblio invoices for completed transactions. Never throws:
+/// Issues invoices for completed transactions: ours when RidelanceInvoicing is configured, otherwise
+/// Oblio's. Never throws:
 /// failures are stored as IssuedInvoice rows with status Failed so they
 /// are visible in the admin section, without breaking payment processing.
 /// </summary>
 internal sealed class InvoiceGenerator(
     IApplicationDbContext context,
     IOblioService oblioService,
+    RidelanceInvoiceWriter writer,
+    IOptions<RidelanceInvoiceOptions> own,
     ILogger<InvoiceGenerator> logger) : IInvoiceGenerator
 {
     public async Task GenerateForPaymentRecordAsync(Guid paymentRecordId, CancellationToken cancellationToken = default)
     {
         try
         {
+            if (own.Value.Enabled)
+            {
+                await writer.IssueForPaymentAsync(paymentRecordId, cancellationToken);
+                return;
+            }
+
             if (!oblioService.IsConfigured)
             {
                 logger.LogDebug("Oblio is not configured — skipping invoice for payment {PaymentId}.", paymentRecordId);
@@ -80,7 +91,7 @@ internal sealed class InvoiceGenerator(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Unexpected error while generating Oblio invoice for payment {PaymentId}.", paymentRecordId);
+            logger.LogError(ex, "Unexpected error while generating the invoice for payment {PaymentId}.", paymentRecordId);
         }
     }
 
@@ -88,6 +99,12 @@ internal sealed class InvoiceGenerator(
     {
         try
         {
+            if (own.Value.Enabled)
+            {
+                await writer.IssueForOrderAsync(serviceOrderId, cancellationToken);
+                return;
+            }
+
             if (!oblioService.IsConfigured)
             {
                 logger.LogDebug("Oblio is not configured — skipping invoice for service order {OrderId}.", serviceOrderId);
@@ -126,7 +143,7 @@ internal sealed class InvoiceGenerator(
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Unexpected error while generating Oblio invoice for service order {OrderId}.", serviceOrderId);
+            logger.LogError(ex, "Unexpected error while generating the invoice for service order {OrderId}.", serviceOrderId);
         }
     }
 

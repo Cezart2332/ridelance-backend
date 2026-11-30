@@ -118,6 +118,13 @@ public static class DependencyInjection
         services.AddHttpClient<ICompanyLookupService, AnafCompanyLookupService>(client =>
             client.Timeout = TimeSpan.FromSeconds(10));
         services.AddScoped<IInvoiceGenerator, InvoiceGenerator>();
+        // Facturarea proprie: seria goală = facturile pleacă în continuare prin Oblio.
+        services.Configure<Application.Payments.Invoicing.RidelanceInvoiceOptions>(
+            configuration.GetSection(Application.Payments.Invoicing.RidelanceInvoiceOptions.SectionName));
+        services.AddSingleton<Application.Payments.Invoicing.IRidelanceInvoicePdf, RidelanceInvoicePdf>();
+        services.AddSingleton<Application.Payments.Invoicing.RidelanceInvoiceWriter>();
+        services.AddHttpClient<Application.Abstractions.Anaf.IAnafInvoiceClient, Infrastructure.Accounting.Anaf.AnafInvoiceClient>(client =>
+            client.Timeout = TimeSpan.FromSeconds(90));
 
         // Codurile de confirmare a telefonului prin Twilio Verify: Twilio le trimite de pe numerele
         // lui (fără număr cumpărat de noi) și le verifică.
@@ -259,6 +266,7 @@ public static class DependencyInjection
         services.AddHostedService<FiscalEstimateRecalculationJob>();
         services.AddHostedService<CarPhotoRepairJob>();
         services.AddHostedService<TaxParametersSyncJob>();
+        services.AddHostedService<RidelanceInvoiceJob>();
 
         return services;
     }

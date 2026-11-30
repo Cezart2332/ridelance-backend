@@ -22,7 +22,20 @@ public sealed record IssuedInvoiceDto(
     string? ErrorMessage,
     bool IsTest,
     bool SentToSpv,
-    DateTime CreatedAtUtc);
+    DateTime CreatedAtUtc,
+    string Provider,
+    string Kind,
+    Guid? StornoOfInvoiceId,
+    bool HasStorno,
+    string? ClientEmail,
+    string? ClientAddress,
+    string? ClientCity,
+    string? ClientCounty,
+    DateOnly? IssueDate,
+    string SpvStatus,
+    string? SpvError,
+    string? SpvUploadId,
+    DateTime? EmailedAtUtc);
 
 internal sealed class GetIssuedInvoicesQueryHandler(IApplicationDbContext context)
     : IQueryHandler<GetIssuedInvoicesQuery, List<IssuedInvoiceDto>>
@@ -51,7 +64,20 @@ internal sealed class GetIssuedInvoicesQueryHandler(IApplicationDbContext contex
                 i.ErrorMessage,
                 i.IsTest,
                 i.SentToSpv,
-                i.CreatedAtUtc))
+                i.CreatedAtUtc,
+                i.Provider.ToString(),
+                i.Kind.ToString(),
+                i.StornoOfInvoiceId,
+                context.IssuedInvoices.Any(s => s.StornoOfInvoiceId == i.Id),
+                i.ClientEmail,
+                i.ClientAddress,
+                i.ClientCity,
+                i.ClientCounty,
+                i.IssueDate,
+                i.SpvStatus.ToString(),
+                i.SpvError,
+                i.SpvUploadId,
+                i.EmailedAtUtc))
             .ToListAsync(cancellationToken);
 
         return invoices;
