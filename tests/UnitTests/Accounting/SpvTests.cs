@@ -171,6 +171,19 @@ public sealed class SpvTests : IDisposable
         stored.Note.ShouldBe("Recipisă D301 2026-07, fără declarație în RIDElance.");
     }
 
+    /// <summary>ANAF: „Pentru tip raport= Situatie Sintetica se accepta doar parametrul cui”.</summary>
+    [Fact]
+    public async Task The_synthetic_situation_is_asked_only_by_cui()
+    {
+        SpvService spv = Service();
+        SpvAgentKey key = await KeyAsync(spv);
+        await spv.QueueRequestAsync(_pfa, "Situatie Sintetica", new Dictionary<string, string> { ["an"] = "2026", ["luna"] = "11" }, _admin, CancellationToken.None);
+
+        SpvRequestToSend request = (await spv.StartRunAsync(key, "PC-1", "1.0", CancellationToken.None)).Value.Requests.ShouldHaveSingleItem();
+        (request.Type, request.Cui).ShouldBe(("Situatie Sintetica", Cui));
+        request.Parameters.ShouldBeEmpty();
+    }
+
     [Fact]
     public async Task A_request_goes_out_with_the_next_run_and_its_answer_closes_it()
     {

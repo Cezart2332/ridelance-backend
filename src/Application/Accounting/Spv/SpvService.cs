@@ -36,7 +36,7 @@ public static class SpvRequestTypes
         ["VECTOR FISCAL"] = [],
         ["Obligatii de plata"] = [],
         ["Nota obligatiilor de plata"] = [],
-        ["Situatie Sintetica"] = ["an", "luna"],
+        ["Situatie Sintetica"] = [],
         ["Fisa Rol"] = [],
         ["Istoric declaratii"] = ["an"],
         ["Duplicat Recipisa"] = ["numar_inregistrare"],
