@@ -77,6 +77,13 @@ internal sealed class AnafEndpoints : IEndpoint
         view.MapGet("efactura/{id:guid}/pdf", (Guid id, IQueryHandler<GetEFacturaFileQuery, AnafFile> handler, CancellationToken cancellationToken) =>
             File(id, EFacturaFileKind.Pdf, handler, cancellationToken));
 
+        view.MapPut("pfas/{pfaId:guid}/efactura/{id:guid}/ride", async (Guid pfaId, Guid id, RideRequest request, ICommandHandler<SetRideInvoiceCommand> handler, CancellationToken cancellationToken) =>
+            (await handler.Handle(new SetRideInvoiceCommand(pfaId, id, request.IsRide), cancellationToken)).Match(Results.NoContent, CustomResults.Problem));
+
+        view.MapPost("pfas/{pfaId:guid}/efactura/import", (Guid pfaId, [FromForm] IFormFileCollection files, ICommandHandler<ImportEFacturaCommand, EFacturaImportResult> handler, CancellationToken cancellationToken) =>
+            ImportAsync(pfaId, files, handler, cancellationToken))
+            .DisableAntiforgery();
+
         RouteGroupBuilder manage = app.MapGroup("accounting").RequireAuthorization(Permissions.ManageAnaf).WithTags(Tags.Accounting);
 
         manage.MapPost("pfas/{pfaId:guid}/efactura/connect", async (Guid pfaId, ICommandHandler<ConnectPfaEFacturaCommand> handler, CancellationToken cancellationToken) =>
@@ -103,6 +110,33 @@ internal sealed class AnafEndpoints : IEndpoint
         Result<AnafFile> result = await handler.Handle(new GetEFacturaFileQuery(id, kind), cancellationToken);
         return result.Match(file => Results.File(file.Content, file.ContentType, file.FileName), CustomResults.Problem);
     }
+
+    /// <summary>XML-uri sau arhive ZIP, cel mult 20 MB în total.</summary>
+    internal static async Task<IResult> ImportAsync(
+        Guid pfaId,
+        IFormFileCollection files,
+        ICommandHandler<ImportEFacturaCommand, EFacturaImportResult> handler,
+        CancellationToken cancellationToken)
+    {
+        if (files.Count == 0 || files.Sum(file => file.Length) > MaxImportBytes)
+        {
+            return Results.BadRequest();
+        }
+
+        var uploads = new List<EFacturaUpload>();
+        foreach (IFormFile file in files)
+        {
+            using var buffer = new MemoryStream();
+            await file.CopyToAsync(buffer, cancellationToken);
+            uploads.Add(new EFacturaUpload(file.FileName, buffer.ToArray()));
+        }
+
+        return (await handler.Handle(new ImportEFacturaCommand(pfaId, uploads), cancellationToken)).Match(Results.Ok, CustomResults.Problem);
+    }
+
+    private const long MaxImportBytes = 20L * 1024 * 1024;
+
+    internal sealed record RideRequest(bool IsRide);
 
     internal sealed record StartRequest(string? ReturnPath);
 }

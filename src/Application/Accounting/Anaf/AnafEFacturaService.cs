@@ -33,10 +33,17 @@ public static class AnafIntegrationErrors
 
     public static readonly Error NotAnInvoice = Error.Problem("Anaf.NotAnInvoice", "Mesajul nu conține o factură.");
 
+    public static readonly Error NotIssuedByPfa = Error.Problem("Anaf.NotIssuedByPfa", "Factura nu e emisă de acest PFA.");
+
     public static Error Denied(string message) => Error.Problem("Anaf.Denied", $"ANAF: {message}");
 }
 
 public sealed record EFacturaSyncResult(int NewMessages, int Downloaded);
+
+public sealed record EFacturaUpload(string FileName, byte[] Content);
+
+/// <param name="Rejected">Fișiere care nu sunt facturi sau au alt furnizor.</param>
+public sealed record EFacturaImportResult(int Added, int Duplicates, int Rejected);
 
 /// <summary>
 /// Conexiunea ANAF a împuternicitului și e-Factura pe clienți. Adminul se conectează o dată cu
@@ -60,7 +67,10 @@ internal sealed class AnafEFacturaService(
     private static readonly TimeSpan AuthorizationLifetime = TimeSpan.FromMinutes(10);
 
     private const int MaxDownloadsPerSync = 100;
-    private const int MaxRereadsPerSync = 500;
+    private const int RereadBatch = 100;
+
+    /// <summary>Id-ul facturilor încărcate manual, care nu vin din lista ANAF.</summary>
+    private const string UploadedPrefix = "manual:";
 
     public bool IsConfigured => anaf.IsConfigured;
 
@@ -348,11 +358,12 @@ internal sealed class AnafEFacturaService(
             Document document = await files.StoreAsync(pfaId, zip.Value, $"efactura_{message.AnafMessageId}.zip", "application/zip", cancellationToken);
             message.ZipDocumentId = document.Id;
             message.DownloadedAtUtc = DateTime.UtcNow;
-            Apply(message, zip.Value);
+            Apply(message, zip.Value, cui);
+            await DropUploadedCopyAsync(message, cancellationToken);
             downloaded++;
         }
 
-        await RereadAsync(pfaId, cancellationToken);
+        await RereadStaleAsync(pfaId, cancellationToken);
 
         link.LastSyncAtUtc = now;
         link.LastError = null;
@@ -361,7 +372,7 @@ internal sealed class AnafEFacturaService(
     }
 
     /// <summary>Datele facturii din arhiva ANAF, citite cu versiunea curentă.</summary>
-    private static void Apply(EFacturaMessage message, byte[] zip)
+    private static void Apply(EFacturaMessage message, byte[] zip, string? pfaCui)
     {
         message.ParserVersion = EFacturaRides.ParserVersion;
         if (EFacturaXml.MainXml(zip) is not { } xml || EFacturaXml.Read(xml) is not { } invoice)
@@ -380,31 +391,171 @@ internal sealed class AnafEFacturaService(
         message.TotalAmount = invoice.Total;
         message.VatAmount = invoice.Vat;
         message.PrepaidAmount = invoice.Prepaid;
-        message.IsRideInvoice = EFacturaRides.IsRide(message.Kind, invoice);
+
+        EFacturaClassification classification = EFacturaRides.Classify(message.Kind, invoice, pfaCui);
+        message.Origin = classification.Origin;
+        message.RidePlatform = classification.Platform;
+        message.IsRideInvoice = message.RideOverride ?? classification.IsRide;
     }
 
     /// <summary>
-    /// Arhivele descărcate deja, citite cu o versiune mai veche: totalul luat din „de plată” (0 la
-    /// curse) și fără „Facturi curse”. Se recitesc din fișierul păstrat, fără ANAF.
+    /// Arhivele citite cu o versiune mai veche se recitesc din fișierul păstrat, fără ANAF: așa intră în
+    /// „Facturi curse” și facturile de dinainte. <paramref name="pfaId"/> <c>null</c> = toți clienții.
     /// </summary>
-    private async Task RereadAsync(Guid pfaId, CancellationToken cancellationToken)
+    public async Task<int> RereadStaleAsync(Guid? pfaId, CancellationToken cancellationToken)
     {
-        List<EFacturaMessage> stale = await db.EFacturaMessages
-            .Where(m => m.PfaRegistrationId == pfaId && m.ZipDocumentId != null && m.ParserVersion < EFacturaRides.ParserVersion)
+        List<Guid> stale = await db.EFacturaMessages
+            .Where(m => (pfaId == null || m.PfaRegistrationId == pfaId) && m.ZipDocumentId != null && m.ParserVersion < EFacturaRides.ParserVersion)
             .OrderBy(m => m.AnafCreatedAtUtc)
-            .Take(MaxRereadsPerSync)
+            .Select(m => m.Id)
             .ToListAsync(cancellationToken);
-        foreach (EFacturaMessage message in stale)
+        Dictionary<Guid, string?> cuis = [];
+        foreach (Guid[] batch in stale.Chunk(RereadBatch))
+        {
+            foreach (EFacturaMessage message in await db.EFacturaMessages.Where(m => batch.Contains(m.Id)).ToListAsync(cancellationToken))
+            {
+                if (!cuis.TryGetValue(message.PfaRegistrationId, out string? cui))
+                {
+                    cui = await CuiAsync(message.PfaRegistrationId, cancellationToken);
+                    cuis[message.PfaRegistrationId] = cui;
+                }
+
+                await RereadAsync(message, cui, cancellationToken);
+            }
+
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return stale.Count;
+    }
+
+    private async Task RereadAsync(EFacturaMessage message, string? cui, CancellationToken cancellationToken)
+    {
+        try
         {
             if (await files.ReadAsync(message.ZipDocumentId, cancellationToken) is { } archive)
             {
-                Apply(message, archive.Content);
+                Apply(message, archive.Content, cui);
             }
             else
             {
                 message.ParserVersion = EFacturaRides.ParserVersion;
             }
         }
+        catch (Exception exception) when (exception is IOException or CryptographicException)
+        {
+            // Un fișier ilizibil nu le oprește pe celelalte; se reia la pasul următor.
+            logger.LogWarning(exception, "e-Factura {MessageId}: arhiva nu poate fi recitită.", message.AnafMessageId);
+        }
+    }
+
+    /// <summary>„E cursă” / „Nu e cursă”, ales de PFA sau de contabil, pentru facturile emise de PFA.</summary>
+    public async Task<Result> SetRideAsync(Guid pfaId, Guid messageId, bool isRide, CancellationToken cancellationToken)
+    {
+        EFacturaMessage? message = await db.EFacturaMessages.SingleOrDefaultAsync(m => m.Id == messageId && m.PfaRegistrationId == pfaId, cancellationToken);
+        if (message is null)
+        {
+            return Result.Failure(AnafIntegrationErrors.MessageNotFound);
+        }
+
+        string? cui = await CuiAsync(pfaId, cancellationToken);
+        if (message.Kind != EFacturaMessageKind.Sent && (cui is null || EFacturaRides.Digits(message.SupplierCif) != cui))
+        {
+            return Result.Failure(AnafIntegrationErrors.NotIssuedByPfa);
+        }
+
+        message.RideOverride = isRide;
+        message.IsRideInvoice = isRide;
+        await db.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+
+    /// <summary>
+    /// Facturile mai vechi de 60 de zile nu mai sunt în lista ANAF: se aduc din XML-urile păstrate (Oblio,
+    /// SPV), una câte una sau în ZIP. Intră doar cele emise de PFA; cele pe care le avem deja se sar.
+    /// </summary>
+    public async Task<Result<EFacturaImportResult>> ImportAsync(Guid pfaId, IReadOnlyList<EFacturaUpload> uploads, CancellationToken cancellationToken)
+    {
+        string? cui = await CuiAsync(pfaId, cancellationToken);
+        if (cui is null)
+        {
+            return Result.Failure<EFacturaImportResult>(AnafIntegrationErrors.InvalidCui);
+        }
+
+        string vatCui = $"RO{cui}";
+        var existing = await db.EFacturaMessages
+            .Where(m => m.PfaRegistrationId == pfaId && m.InvoiceNumber != null &&
+                        (m.Kind == EFacturaMessageKind.Sent || m.SupplierCif == cui || m.SupplierCif == vatCui))
+            .Select(m => new { m.InvoiceNumber, m.IssueDate, m.IsCreditNote })
+            .ToListAsync(cancellationToken);
+        HashSet<string> known = [.. existing.Select(m => Key(m.InvoiceNumber, m.IssueDate, m.IsCreditNote))];
+        int added = 0;
+        int duplicates = 0;
+        int rejected = 0;
+        foreach (byte[] xml in uploads.SelectMany(upload => EFacturaArchive.Xmls(upload.FileName, upload.Content)))
+        {
+            if (EFacturaXml.Read(xml) is not { Number: not null, IssueDate: { } issued } invoice ||
+                !EFacturaRides.IsIssuedBy(EFacturaMessageKind.Other, invoice, cui))
+            {
+                rejected++;
+                continue;
+            }
+
+            if (!known.Add(Key(invoice.Number, issued, invoice.CreditNote)))
+            {
+                duplicates++;
+                continue;
+            }
+
+            byte[] zip = EFacturaArchive.Wrap(xml);
+            string hash = Convert.ToHexString(SHA256.HashData(xml))[..32];
+            Document document = await files.StoreAsync(pfaId, zip, $"efactura_{hash}.zip", "application/zip", cancellationToken);
+            var message = new EFacturaMessage
+            {
+                Id = Guid.NewGuid(),
+                PfaRegistrationId = pfaId,
+                AnafMessageId = $"{UploadedPrefix}{hash}",
+                AnafType = "FACTURA TRIMISA",
+                Kind = EFacturaMessageKind.Sent,
+                AnafCreatedAtUtc = DateTime.SpecifyKind(issued.ToDateTime(TimeOnly.MinValue), DateTimeKind.Utc),
+                ZipDocumentId = document.Id,
+                DownloadedAtUtc = DateTime.UtcNow,
+            };
+            Apply(message, zip, cui);
+            db.EFacturaMessages.Add(message);
+            added++;
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return new EFacturaImportResult(added, duplicates, rejected);
+
+        static string Key(string? number, DateOnly? issued, bool creditNote) => $"{number}|{issued:yyyy-MM-dd}|{creditNote}";
+    }
+
+    /// <summary>Factura adusă din SPV înlocuiește copia încărcată manual mai devreme.</summary>
+    private async Task DropUploadedCopyAsync(EFacturaMessage message, CancellationToken cancellationToken)
+    {
+        if (message.Kind != EFacturaMessageKind.Sent || message.InvoiceNumber is null)
+        {
+            return;
+        }
+
+        EFacturaMessage? copy = await db.EFacturaMessages.FirstOrDefaultAsync(
+            m => m.PfaRegistrationId == message.PfaRegistrationId && m.AnafMessageId.StartsWith(UploadedPrefix) &&
+                 m.InvoiceNumber == message.InvoiceNumber && m.IssueDate == message.IssueDate && m.IsCreditNote == message.IsCreditNote,
+            cancellationToken);
+        if (copy is null)
+        {
+            return;
+        }
+
+        if (copy.RideOverride is { } chosen)
+        {
+            message.RideOverride = chosen;
+            message.IsRideInvoice = chosen;
+        }
+
+        db.EFacturaMessages.Remove(copy);
     }
 
     /// <summary>XML-ul facturii din arhiva ANAF.</summary>

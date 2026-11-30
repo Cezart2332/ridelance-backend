@@ -40,7 +40,8 @@ public sealed record EFacturaMessageDto(
     InvoicePaymentStatus PaymentStatus,
     decimal PaidAmount,
     bool IsRideInvoice = false,
-    decimal? PrepaidAmount = null);
+    decimal? PrepaidAmount = null,
+    RidePlatform? RidePlatform = null);
 
 /// <summary>Tabul „ANAF” din fișa clientului: conexiunea, legătura PFA-ului și mesajele e-Factura.</summary>
 public sealed record PfaEFacturaDto(AnafConnectionDto Connection, AnafPfaLinkDto? Link, IReadOnlyList<EFacturaMessageDto> Messages);
@@ -134,7 +135,7 @@ internal sealed class GetPfaEFacturaQueryHandler(IApplicationDbContext db, AnafE
             .Select(m => new EFacturaMessageDto(
                 m.Id, m.Kind, m.AnafType, m.AnafCreatedAtUtc, m.InvoiceNumber, m.IssueDate, m.SupplierName, m.SupplierCif,
                 m.CustomerName, m.CustomerCif, m.Currency, m.TotalAmount, m.VatAmount, m.ZipDocumentId != null, m.DownloadError, m.Details,
-                m.PaymentStatus, m.PaidAmount, m.IsRideInvoice, m.PrepaidAmount))
+                m.PaymentStatus, m.PaidAmount, m.IsRideInvoice, m.PrepaidAmount, m.RidePlatform))
             .ToListAsync(cancellationToken);
 
         return new PfaEFacturaDto(
@@ -174,6 +175,24 @@ internal sealed class DisablePfaEFacturaCommandHandler(AnafEFacturaService servi
     }
 }
 
+/// <summary>„E cursă” / „Nu e cursă” pentru o factură emisă de PFA.</summary>
+public sealed record SetRideInvoiceCommand(Guid PfaId, Guid MessageId, bool IsRide) : ICommand;
+
+internal sealed class SetRideInvoiceCommandHandler(AnafEFacturaService service) : ICommandHandler<SetRideInvoiceCommand>
+{
+    public Task<Result> Handle(SetRideInvoiceCommand command, CancellationToken cancellationToken) =>
+        service.SetRideAsync(command.PfaId, command.MessageId, command.IsRide, cancellationToken);
+}
+
+/// <summary>Facturile vechi ale PFA-ului, din XML-uri sau arhive ZIP.</summary>
+public sealed record ImportEFacturaCommand(Guid PfaId, IReadOnlyList<EFacturaUpload> Files) : ICommand<EFacturaImportResult>;
+
+internal sealed class ImportEFacturaCommandHandler(AnafEFacturaService service) : ICommandHandler<ImportEFacturaCommand, EFacturaImportResult>
+{
+    public Task<Result<EFacturaImportResult>> Handle(ImportEFacturaCommand command, CancellationToken cancellationToken) =>
+        service.ImportAsync(command.PfaId, command.Files, cancellationToken);
+}
+
 public enum EFacturaFileKind
 {
     Xml,
@@ -200,7 +219,8 @@ internal sealed class GetEFacturaFileQueryHandler(AnafEFacturaService service) :
 }
 
 /// <summary>
-/// Un pas al jobului de fundal: reînnoiește tokenul ANAF și sincronizează clienții nesincronizați
+/// Un pas al jobului de fundal: recitește arhivele citite cu o versiune mai veche (fără ANAF), apoi
+/// reînnoiește tokenul ANAF și sincronizează clienții nesincronizați
 /// de 12 ore. Fără conexiune ANAF activă nu face nimic.
 /// </summary>
 public sealed record RunEFacturaSyncPassCommand : ICommand<int>;
@@ -212,6 +232,12 @@ internal sealed class RunEFacturaSyncPassCommandHandler(IApplicationDbContext db
 
     public async Task<Result<int>> Handle(RunEFacturaSyncPassCommand command, CancellationToken cancellationToken)
     {
+        int reread = await service.RereadStaleAsync(null, cancellationToken);
+        if (reread > 0)
+        {
+            logger.LogInformation("e-Factura: {Count} facturi recitite din arhivă.", reread);
+        }
+
         if (!service.IsConfigured || await service.ActiveConnectionAsync(cancellationToken) is not { Status: AnafConnectionStatus.Active })
         {
             return 0;

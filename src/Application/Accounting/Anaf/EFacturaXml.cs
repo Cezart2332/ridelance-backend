@@ -18,7 +18,20 @@ internal sealed record EFacturaInvoice(
     decimal? Total,
     decimal? Vat,
     decimal? Prepaid = null,
-    IReadOnlyList<string>? ItemNames = null);
+    IReadOnlyList<string>? ItemNames = null)
+{
+    /// <summary>Toți identificatorii furnizorului (fiscal, juridic, cod special de TVA).</summary>
+    public IReadOnlyList<string>? SupplierIds { get; init; }
+
+    /// <summary>Comentariile și notele din XML: după ele recunoaștem programul care l-a generat.</summary>
+    public IReadOnlyList<string>? Comments { get; init; }
+
+    public IReadOnlyList<string>? Notes { get; init; }
+    public IReadOnlyList<string>? UnitCodes { get; init; }
+
+    /// <summary>Rădăcina declară spațiul de nume <c>ccts</c>, ca la Fonoa.</summary>
+    public bool DeclaresCcts { get; init; }
+}
 
 /// <summary>
 /// Arhiva descărcată din e-Factura: factura (<c>{id_incarcare}.xml</c>) și semnătura Ministerului
@@ -82,9 +95,10 @@ internal static class EFacturaXml
             .Select(total => total.Element(Cbc + "TaxAmount"))
             .FirstOrDefault(amount => amount is not null && (currency is null || (string?)amount.Attribute("currencyID") == currency));
 
+        List<XElement> lines = [.. root.Elements().Where(line => line.Name.LocalName is "InvoiceLine" or "CreditNoteLine")];
+
         // Numele și descrierile articolelor: după ele recunoaștem factura unei curse.
-        List<string> items = [.. root.Elements()
-            .Where(line => line.Name.LocalName is "InvoiceLine" or "CreditNoteLine")
+        List<string> items = [.. lines
             .SelectMany(line => new[]
             {
                 Value(line.Element(Cac + "Item")?.Element(Cbc + "Name")),
@@ -106,8 +120,29 @@ internal static class EFacturaXml
             Amount(totals?.Element(Cbc + "TaxInclusiveAmount")) ?? Amount(totals?.Element(Cbc + "PayableAmount")),
             Amount(vat),
             Amount(totals?.Element(Cbc + "PrepaidAmount")),
-            items);
+            items)
+        {
+            SupplierIds = PartyIds(supplier),
+            Comments = [.. document.DescendantNodes().OfType<XComment>().Select(comment => comment.Value.Trim())],
+            Notes = [.. root.Elements(Cbc + "Note").Select(Value).OfType<string>()],
+            UnitCodes = [.. lines
+                .SelectMany(line => line.Elements())
+                .Where(element => element.Name.LocalName is "InvoicedQuantity" or "CreditedQuantity")
+                .Select(quantity => (string?)quantity.Attribute("unitCode"))
+                .OfType<string>()],
+            DeclaresCcts = root.Attributes().Any(attribute => attribute.IsNamespaceDeclaration && attribute.Name.LocalName == "ccts"),
+        };
     }
+
+    private static List<string> PartyIds(XElement? party) =>
+    [
+        .. new[]
+        {
+            Value(party?.Element(Cac + "PartyTaxScheme")?.Element(Cbc + "CompanyID")),
+            Value(party?.Element(Cac + "PartyLegalEntity")?.Element(Cbc + "CompanyID")),
+            Value(party?.Element(Cac + "PartyIdentification")?.Element(Cbc + "ID")),
+        }.OfType<string>(),
+    ];
 
     private static string? PartyName(XElement? party) =>
         Value(party?.Element(Cac + "PartyLegalEntity")?.Element(Cbc + "RegistrationName"))
@@ -115,7 +150,8 @@ internal static class EFacturaXml
 
     private static string? PartyCif(XElement? party) =>
         Value(party?.Element(Cac + "PartyTaxScheme")?.Element(Cbc + "CompanyID"))
-        ?? Value(party?.Element(Cac + "PartyLegalEntity")?.Element(Cbc + "CompanyID"));
+        ?? Value(party?.Element(Cac + "PartyLegalEntity")?.Element(Cbc + "CompanyID"))
+        ?? Value(party?.Element(Cac + "PartyIdentification")?.Element(Cbc + "ID"));
 
     private static string? Value(XElement? element) =>
         string.IsNullOrWhiteSpace(element?.Value) ? null : element.Value.Trim();

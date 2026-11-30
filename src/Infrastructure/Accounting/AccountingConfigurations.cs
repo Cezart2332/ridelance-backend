@@ -358,6 +358,8 @@ internal sealed class EFacturaMessageConfiguration : IEntityTypeConfiguration<EF
         builder.Property(m => m.PaidAmount).AsMoney();
         builder.Property(m => m.PrepaidAmount).AsMoney();
         builder.Property(m => m.PaymentStatus).AsText();
+        builder.Property(m => m.Origin).AsText();
+        builder.Property(m => m.RidePlatform).AsText();
         // Un mesaj ANAF o singură dată pe PFA: sincronizarea repetată nu dublează.
         builder.HasIndex(m => new { m.PfaRegistrationId, m.AnafMessageId }).IsUnique();
         builder.RestrictToPfa(m => m.PfaRegistrationId);

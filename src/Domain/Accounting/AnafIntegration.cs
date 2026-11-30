@@ -100,6 +100,25 @@ public enum EFacturaMessageKind
     Other = 4,
 }
 
+/// <summary>Programul care a generat XML-ul unei facturi emise de PFA.</summary>
+[JsonConverter(typeof(UpperSnakeCaseEnumConverter<EFacturaOrigin>))]
+public enum EFacturaOrigin
+{
+    Unknown = 0,
+    Oblio = 1,
+    Fonoa = 2,
+
+    /// <summary>Emisă din aplicație.</summary>
+    Ridelance = 3,
+}
+
+[JsonConverter(typeof(UpperSnakeCaseEnumConverter<RidePlatform>))]
+public enum RidePlatform
+{
+    Uber = 0,
+    Bolt = 1,
+}
+
 /// <summary>Un mesaj din e-Factura al unui PFA, cu arhiva ANAF și datele facturii citite din XML.</summary>
 public sealed class EFacturaMessage : Entity, IAccountingRecord
 {
@@ -140,8 +159,17 @@ public sealed class EFacturaMessage : Entity, IAccountingRecord
     /// <summary>Cât era deja plătit la emitere (<c>PrepaidAmount</c>): la cursele plătite în aplicație, tot totalul.</summary>
     public decimal? PrepaidAmount { get; set; }
 
-    /// <summary>Factura unei curse, emisă de Fonoa din Uber sau Bolt: apare în „Facturi curse”, nu în e-Factura.</summary>
+    /// <summary>Factura unei curse, emisă de Fonoa sau Oblio din Uber ori Bolt: apare în „Facturi curse”, nu în e-Factura.</summary>
     public bool IsRideInvoice { get; set; }
+
+    /// <summary>„E cursă” / „Nu e cursă” ales de om; bate recunoașterea automată, și la recitire.</summary>
+    public bool? RideOverride { get; set; }
+
+    /// <summary>Programul care a generat factura, după amprenta din XML.</summary>
+    public EFacturaOrigin Origin { get; set; }
+
+    /// <summary>Platforma cursei, doar când scrie în factură; la Fonoa nu scrie.</summary>
+    public RidePlatform? RidePlatform { get; set; }
 
     /// <summary>Cu ce versiune a citirii XML-ului s-au completat datele; una mai veche se recitește.</summary>
     public int ParserVersion { get; set; }

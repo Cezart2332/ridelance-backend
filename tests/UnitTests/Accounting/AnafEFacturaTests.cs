@@ -234,6 +234,56 @@ public sealed class AnafEFacturaTests : IDisposable
         _anaf.Downloads.ShouldBe(["3001"]);
     }
 
+    /// <summary>Recitirea merge fără ANAF, iar alegerea omului nu se pierde.</summary>
+    [Fact]
+    public async Task Old_archives_are_read_again_without_anaf_and_the_manual_choice_stays()
+    {
+        AnafEFacturaService service = Service();
+        byte[] xml = Encoding.UTF8.GetBytes(EFacturaRideInvoiceTests.RideInvoice);
+        (await service.ImportAsync(_pfa, [new EFacturaUpload("a.xml", xml)], CancellationToken.None)).Value.ShouldBe(new EFacturaImportResult(1, 0, 0));
+
+        EFacturaMessage message = await _db.EFacturaMessages.SingleAsync();
+        message.IsRideInvoice.ShouldBeTrue();
+        message.Origin.ShouldBe(EFacturaOrigin.Fonoa);
+        message.Kind.ShouldBe(EFacturaMessageKind.Sent);
+
+        message.ParserVersion = 1;
+        message.IsRideInvoice = false;
+        await _db.SaveChangesAsync();
+        (await service.RereadStaleAsync(null, CancellationToken.None)).ShouldBe(1);
+        message.IsRideInvoice.ShouldBeTrue();
+
+        (await service.SetRideAsync(_pfa, message.Id, false, CancellationToken.None)).IsSuccess.ShouldBeTrue();
+        message.ParserVersion = 1;
+        await _db.SaveChangesAsync();
+        await service.RereadStaleAsync(null, CancellationToken.None);
+        message.IsRideInvoice.ShouldBeFalse();
+        (await service.RereadStaleAsync(null, CancellationToken.None)).ShouldBe(0);
+    }
+
+    [Fact]
+    public async Task Uploading_skips_known_invoices_and_those_of_another_supplier()
+    {
+        AnafEFacturaService service = Service();
+        byte[] own = Encoding.UTF8.GetBytes(EFacturaRideInvoiceTests.RideInvoice);
+        byte[] other = Encoding.UTF8.GetBytes(EFacturaRideInvoiceTests.RideInvoice.Replace(Cui, "11201891", StringComparison.Ordinal));
+
+        (await service.ImportAsync(_pfa, [new EFacturaUpload("a.xml", own), new EFacturaUpload("b.zip", Zip(EFacturaRideInvoiceTests.RideInvoice)), new EFacturaUpload("c.xml", other), new EFacturaUpload("d.xml", "x"u8.ToArray())], CancellationToken.None))
+            .Value.ShouldBe(new EFacturaImportResult(1, 1, 2));
+    }
+
+    [Fact]
+    public async Task A_received_invoice_cannot_be_marked_as_a_ride()
+    {
+        AnafEFacturaService service = await Connected();
+        _anaf.Messages.Add(new EFacturaListItem("3001", "FACTURA PRIMITA", new DateTime(2026, 9, 15, 11, 30, 0, DateTimeKind.Utc), "5001", Cui, "Factura OMV"));
+        await service.ConnectPfaAsync(_pfa, _admin, CancellationToken.None);
+        EFacturaMessage invoice = await _db.EFacturaMessages.SingleAsync();
+
+        (await service.SetRideAsync(_pfa, invoice.Id, true, CancellationToken.None)).Error.ShouldBe(AnafIntegrationErrors.NotIssuedByPfa);
+        (await service.SetRideAsync(Guid.NewGuid(), invoice.Id, true, CancellationToken.None)).Error.ShouldBe(AnafIntegrationErrors.MessageNotFound);
+    }
+
     [Fact]
     public async Task Without_an_anaf_connection_a_client_cannot_be_connected()
     {

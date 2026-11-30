@@ -10,6 +10,7 @@ using Application.Accounting.Pfas;
 using Application.Accounting.Registers;
 using Application.Accounting.Spv;
 using Application.Payments;
+using Microsoft.AspNetCore.Mvc;
 using SharedKernel;
 using Web.Api.Extensions;
 using Web.Api.Infrastructure;
@@ -83,6 +84,11 @@ internal sealed class ClientAccountingReadEndpoints : IEndpoint
             (await handler.Handle(new GetPfaSpvQuery(Owner(context), LinkedOnly: true), ct)).Match(Results.Ok, CustomResults.Problem));
         group.MapGet("efactura", async (HttpContext context, IQueryHandler<GetPfaEFacturaQuery, PfaEFacturaDto> handler, CancellationToken ct) =>
             (await handler.Handle(new GetPfaEFacturaQuery(Owner(context)), ct)).Match(dto => Results.Ok(new { dto.Link, dto.Messages }), CustomResults.Problem));
+        group.MapPut("efactura/{id:guid}/ride", async (HttpContext context, Guid id, AnafEndpoints.RideRequest request, ICommandHandler<SetRideInvoiceCommand> handler, CancellationToken ct) =>
+            (await handler.Handle(new SetRideInvoiceCommand(Owner(context), id, request.IsRide), ct)).Match(Results.NoContent, CustomResults.Problem));
+        group.MapPost("efactura/import", (HttpContext context, [FromForm] IFormFileCollection files, ICommandHandler<ImportEFacturaCommand, EFacturaImportResult> handler, CancellationToken ct) =>
+            AnafEndpoints.ImportAsync(Owner(context), files, handler, ct))
+            .DisableAntiforgery();
         group.MapGet("spv/{id:guid}/file", async (HttpContext context, Guid id, IApplicationDbContext db, IQueryHandler<GetSpvMessageFileQuery, SpvFile> handler, CancellationToken ct) =>
             await ClientAccountingScope.OwnsSpvMessageAsync(db, Owner(context), id, ct)
                 ? (await handler.Handle(new GetSpvMessageFileQuery(id), ct)).Match(file => Results.File(file.Content, file.ContentType, file.FileName), CustomResults.Problem)
