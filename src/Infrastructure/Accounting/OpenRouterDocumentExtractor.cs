@@ -48,33 +48,49 @@ internal sealed class OpenRouterDocumentExtractor(
             ? "PDF-ul nu are text selectabil: citește paginile ca imagine."
             : $"Textul extras din PDF (folosește-l pentru source_snippets, copiat exact):\n{request.PdfText}";
 
-        var payload = new
+        string question = $"Luna procesată: {request.Period}. Fișier: {request.FileName}.\n{textPart}";
+        object file = new { type = "file", file = new { filename = request.FileName, file_data = dataUrl } };
+        object[] nativePdf = [new { id = "file-parser", pdf = new { engine = "native" } }];
+        // Varianta fără schemă strictă o descrie în prompt: același JSON, fără constrângerea furnizorului.
+        string relaxedPrompt = $"{SystemPrompt} Răspunde doar cu un obiect JSON conform schemei: {JsonSerializer.Serialize(Schema())}";
+
+        var variants = new List<object>
         {
-            model,
-            reasoning = config.DocumentReasoning,
-            temperature = 0,
-            plugins = new object[] { new { id = "file-parser", pdf = new { engine = "native" } } },
-            response_format = new
+            new
             {
-                type = "json_schema",
-                json_schema = new { name = "platform_document", strict = true, schema = Schema() },
-            },
-            messages = new object[]
-            {
-                new { role = "system", content = SystemPrompt },
-                new
+                model,
+                reasoning = config.DocumentReasoning,
+                temperature = 0,
+                plugins = nativePdf,
+                response_format = new
                 {
-                    role = "user",
-                    content = new object[]
-                    {
-                        new { type = "text", text = $"Luna procesată: {request.Period}. Fișier: {request.FileName}.\n{textPart}" },
-                        new { type = "file", file = new { filename = request.FileName, file_data = dataUrl } },
-                    },
+                    type = "json_schema",
+                    json_schema = new { name = "platform_document", strict = true, schema = Schema() },
                 },
+                messages = Messages(SystemPrompt, question, file),
+            },
+            new
+            {
+                model,
+                reasoning = config.DocumentReasoning,
+                plugins = nativePdf,
+                response_format = new { type = "json_object" },
+                messages = Messages(relaxedPrompt, question, file),
             },
         };
+        if (request.PdfText is not null)
+        {
+            // Documentele Uber/Bolt au text: dacă fișierul însuși e refuzat, citirea merge din text.
+            variants.Add(new
+            {
+                model,
+                reasoning = config.DocumentReasoning,
+                response_format = new { type = "json_object" },
+                messages = Messages(relaxedPrompt, question, null),
+            });
+        }
 
-        Result<string> body = await OpenRouterJson.SendAsync(httpClient, config, payload, logger, $"documentul {request.FileName}", cancellationToken);
+        Result<string> body = await OpenRouterJson.SendVariantsAsync(httpClient, config, variants, logger, $"documentul {request.FileName}", cancellationToken);
         if (body.IsFailure)
         {
             return Result.Failure<DocumentExtractionResult>(body.Error);
@@ -86,6 +102,16 @@ internal sealed class OpenRouterDocumentExtractor(
             : Parse(content.Value, model, accounting.Value.ExtractionPromptVersion);
     }
 
+    private static object[] Messages(string system, string question, object? file)
+    {
+        object text = new { type = "text", text = question };
+        return
+        [
+            new { role = "system", content = system },
+            new { role = "user", content = file is null ? new[] { text } : new[] { text, file } },
+        ];
+    }
+
     /// <summary>
     /// Doar citire (spec §0 pct. 5): modelul nu decide nimic fiscal și nu verifică nimic; sumele și
     /// datele le raportează exact cum apar, iar verificările le face codul.
@@ -95,7 +121,7 @@ internal sealed class OpenRouterDocumentExtractor(
         "emis de Bolt sau Uber către un șofer PFA din România. Sarcina ta e STRICT citirea: nu calcula, nu corecta, " +
         "nu decide nimic fiscal. " +
         "document_type: COMMISSION_INVOICE pentru factura de comision a platformei, PLATFORM_REPORT pentru raportul " +
-        "de venituri / câștiguri, UNKNOWN pentru orice altceva. platform: BOLT sau UBER, după emitent; null dacă nu e clar. " +
+        "de venituri / câștiguri, UNKNOWN pentru orice altceva. platform: BOLT sau UBER, după emitent; UNKNOWN dacă nu e clar. " +
         "Câmpuri: supplier_name (entitatea emitentă, ex. „Bolt Operations OÜ”), supplier_country (cod ISO din 2 litere), " +
         "supplier_vat_id (codul de TVA al emitentului, cu prefixul de țară), invoice_number, invoice_date " +
         "(data facturii sau a raportului), period_from și period_to (perioada serviciului), " +
@@ -117,7 +143,7 @@ internal sealed class OpenRouterDocumentExtractor(
         "Uber emite facturi săptămânale și un sumar fiscal lunar; Bolt o factură lunară și un rezumat lunar. " +
         "Datele în format YYYY-MM-DD. Sumele ca numere, cu punct zecimal, fără separator de mii. " +
         "Pentru fiecare câmp completat, source_snippets conține textul EXACT din document din care l-ai citit " +
-        "(inclusiv separatorii de mii și zecimale, ca în document); null dacă valoarea lipsește. " +
+        "(inclusiv separatorii de mii și zecimale, ca în document); șir gol dacă valoarea lipsește. " +
         "Dacă o valoare nu apare sau nu se citește cu certitudine, întoarce null — nu ghici. " +
         "customer_name și customer_tax_id: numele și CUI-ul/CIF-ul șoferului PFA căruia îi e emis documentul " +
         "(destinatarul facturii sau titularul raportului), exact cum apar; null dacă nu apar. " +
@@ -157,7 +183,8 @@ internal sealed class OpenRouterDocumentExtractor(
                 },
             },
         };
-        Dictionary<string, object> snippets = FieldKeys.ToDictionary(key => key, _ => nullableString);
+        // Fragmentele sunt șiruri simple (gol = lipsă): uniunile cu null, la fiecare câmp, încarcă schema.
+        Dictionary<string, object> snippets = FieldKeys.ToDictionary(key => key, _ => (object)new { type = "string" });
 
         return new
         {
@@ -165,7 +192,7 @@ internal sealed class OpenRouterDocumentExtractor(
             properties = new Dictionary<string, object>
             {
                 ["document_type"] = new { type = "string", @enum = new[] { "COMMISSION_INVOICE", "PLATFORM_REPORT", "UNKNOWN" } },
-                ["platform"] = new { type = new[] { "string", "null" }, @enum = new object?[] { "BOLT", "UBER", null } },
+                ["platform"] = new { type = "string", @enum = new[] { "BOLT", "UBER", "UNKNOWN" } },
                 ["fields"] = new { type = "object", properties = fields, required = fields.Keys.ToArray(), additionalProperties = false },
                 ["source_snippets"] = new { type = "object", properties = snippets, required = FieldKeys, additionalProperties = false },
                 ["confidence"] = new { type = "number" },

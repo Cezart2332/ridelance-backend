@@ -10,9 +10,14 @@ using SharedKernel;
 namespace Application.Accounting.NonResident;
 
 /// <summary>
-/// Plățile către nerezidenți și deciziile lor (spec declarații F20–F25). La Uber/Bolt, plata e
-/// comisionul reținut la decontarea payout-ului (R21): data plății e data decontării, furnizorul
-/// juridic vine din factura de comision a perioadei. O decizie confirmată de Admin nu se recalculează.
+/// Comisioanele plătite nerezidenților și deciziile lor (spec declarații F21–F25). Sursa e doar factura de
+/// comision confirmată, ca la D301 și D390: luna D100 e luna datei impozitării, suma e comisionul din
+/// factură. Banca și payout-ul nu contează. O regulă confirmată de Admin nu se schimbă, dar impozitul
+/// urmează suma facturii.
+/// <para>
+/// Rândurile vechi, din decontări (cu <c>LedgerEntryId</c>), rămân cum au fost declarate: perioada
+/// platformei pe care o acoperă nu mai primește încă un rând din factură.
+/// </para>
 /// </summary>
 internal static class NonResidentSync
 {
@@ -23,64 +28,89 @@ internal static class NonResidentSync
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// Plățile care contează: cele din decontările vechi și cele ale facturilor încă confirmate. O factură
+    /// ștearsă sau scoasă din confirmare iese din D100, dar rândul ei rămâne (nimic contabil nu se șterge).
+    /// </summary>
+    public static IQueryable<NonResidentPayment> Active(IApplicationDbContext db) =>
+        db.NonResidentPayments.Where(p => p.LedgerEntryId != null || p.CommissionInvoiceId == null ||
+            db.PlatformDocuments.Any(d => d.Id == p.CommissionInvoiceId && d.DeletedAtUtc == null &&
+                (d.Status == PlatformDocumentStatus.Confirmed || d.Status == PlatformDocumentStatus.Locked)));
+
     private static async Task PaymentsAsync(IApplicationDbContext db, Guid pfaId, CancellationToken cancellationToken)
     {
-        List<Guid> recorded = await db.NonResidentPayments
-            .Where(p => p.PfaRegistrationId == pfaId && p.LedgerEntryId != null)
-            .Select(p => p.LedgerEntryId!.Value)
-            .ToListAsync(cancellationToken);
-        var commissions = await db.LedgerEntries.AsNoTracking()
-            .Where(e => e.PfaRegistrationId == pfaId &&
-                        e.Category == LedgerSupport.PlatformCommissionCategory &&
-                        e.SettlementGroupId != null &&
-                        e.StornoOfEntryId == null &&
-                        e.PlatformDocumentId != null &&
-                        !recorded.Contains(e.Id))
-            .Select(e => new { e.Id, e.Date, e.Amount, e.BankTransactionId, ReportId = e.PlatformDocumentId!.Value })
-            .ToListAsync(cancellationToken);
-
-        foreach (var commission in commissions)
-        {
-            var report = await db.PlatformDocuments.AsNoTracking()
-                .Where(d => d.Id == commission.ReportId)
+        List<NonResidentPayment> existing = await db.NonResidentPayments.Where(p => p.PfaRegistrationId == pfaId).ToListAsync(cancellationToken);
+        List<Guid> settledInvoices = [.. existing.Where(p => p.LedgerEntryId != null).Select(p => p.CommissionInvoiceId).OfType<Guid>().Distinct()];
+        var settled = (await db.PlatformDocuments.AsNoTracking().IgnoreQueryFilters()
+                .Where(d => settledInvoices.Contains(d.Id))
                 .Select(d => new { d.Platform, d.Period })
-                .SingleAsync(cancellationToken);
+                .ToListAsync(cancellationToken))
+            .Select(d => (d.Platform, d.Period))
+            .ToHashSet();
 
-            // Factura de comision a aceleiași perioade identifică entitatea juridică (codul fiscal).
-            var invoices = await db.DocumentExtractions.AsNoTracking()
-                .Where(e => e.IsCurrent &&
-                            e.PlatformDocument.PfaRegistrationId == pfaId &&
-                            e.PlatformDocument.DocumentType == PlatformDocumentType.CommissionInvoice &&
-                            e.PlatformDocument.Platform == report.Platform &&
-                            e.PlatformDocument.Period == report.Period &&
-                            e.PlatformDocument.DeletedAtUtc == null &&
-                            (e.PlatformDocument.Status == PlatformDocumentStatus.Confirmed || e.PlatformDocument.Status == PlatformDocumentStatus.Locked) &&
-                            e.SupplierVatId != null)
-                .Select(e => new { e.PlatformDocumentId, e.SupplierVatId, e.SupplierName, e.SupplierCountry, e.TaxPointDate })
-                .ToListAsync(cancellationToken);
-            List<string> entities = [.. invoices.Select(i => i.SupplierVatId!.ToUpperInvariant()).Distinct()];
-            if (entities.Count != 1)
+        var invoices = await db.DocumentExtractions.AsNoTracking()
+            .Where(e => e.IsCurrent &&
+                        e.PlatformDocument.PfaRegistrationId == pfaId &&
+                        e.PlatformDocument.DocumentType == PlatformDocumentType.CommissionInvoice &&
+                        e.PlatformDocument.DeletedAtUtc == null &&
+                        (e.PlatformDocument.Status == PlatformDocumentStatus.Confirmed || e.PlatformDocument.Status == PlatformDocumentStatus.Locked) &&
+                        e.SupplierVatId != null && e.TaxPointDate != null && e.CommissionAmount != null && e.CommissionAmount != 0)
+            .Select(e => new
             {
-                // Fără entitate unică nu se ghicește furnizorul; plata apare după confirmarea facturii.
+                e.PlatformDocumentId,
+                e.PlatformDocument.Platform,
+                e.PlatformDocument.Period,
+                e.SupplierName,
+                e.SupplierCountry,
+                e.SupplierVatId,
+                e.TaxPointDate,
+                e.Currency,
+                e.CommissionAmount,
+            })
+            .ToListAsync(cancellationToken);
+        List<string> currencies = [.. invoices.Select(i => i.Currency ?? "RON").Where(c => !c.Equals("RON", StringComparison.OrdinalIgnoreCase)).Select(c => c.ToUpperInvariant()).Distinct()];
+        List<ExchangeRate> rates = currencies.Count == 0
+            ? []
+            : await db.ExchangeRates.AsNoTracking().Where(r => currencies.Contains(r.Currency)).ToListAsync(cancellationToken);
+        TaxRuleSet? rules = currencies.Count == 0 ? null : await TaxRuleSet.LoadAsync(db, cancellationToken);
+
+        foreach (var invoice in invoices.Where(i => !settled.Contains((i.Platform, i.Period))))
+        {
+            DateOnly date = invoice.TaxPointDate!.Value;
+            decimal? gross = invoice.CommissionAmount;
+            if (rules is not null && invoice.Currency is { } currency && !currency.Equals("RON", StringComparison.OrdinalIgnoreCase))
+            {
+                // Același curs ca D301: regula perioadei, la data impozitării. Fără curs, D301 oprește oricum luna.
+                ExchangeRate? rate = MonthlyTaxEngine.PickRate(rates, currency, date, TaxEngineSettings.ForPeriod(rules, LedgerSupport.PeriodOf(date)).ExchangeRateDate);
+                gross = rate is null ? null : LedgerInvariants.Round(invoice.CommissionAmount!.Value * rate.Rate);
+            }
+
+            if (gross is not { } lei)
+            {
                 continue;
             }
 
-            var invoice = invoices.OrderBy(i => i.TaxPointDate).First();
-            db.NonResidentPayments.Add(new NonResidentPayment
+            string taxId = invoice.SupplierVatId!.ToUpperInvariant();
+            NonResidentPayment? payment = existing.Find(p => p.LedgerEntryId == null && p.CommissionInvoiceId == invoice.PlatformDocumentId);
+            if (payment is null)
             {
-                Id = Guid.NewGuid(),
-                PfaRegistrationId = pfaId,
-                BankTransactionId = commission.BankTransactionId,
-                LedgerEntryId = commission.Id,
-                CommissionInvoiceId = invoice.PlatformDocumentId,
-                SupplierLegalName = invoice.SupplierName ?? entities[0],
-                SupplierCountry = (invoice.SupplierCountry ?? entities[0][..2]).ToUpperInvariant(),
-                SupplierTaxId = entities[0],
-                PaymentDate = commission.Date,
-                GrossIncomeRon = Math.Abs(commission.Amount),
-                IncomeType = "COMMISSION",
-                CreatedAtUtc = DateTime.UtcNow,
-            });
+                payment = new NonResidentPayment
+                {
+                    Id = Guid.NewGuid(),
+                    PfaRegistrationId = pfaId,
+                    CommissionInvoiceId = invoice.PlatformDocumentId,
+                    IncomeType = "COMMISSION",
+                    CreatedAtUtc = DateTime.UtcNow,
+                };
+                db.NonResidentPayments.Add(payment);
+            }
+
+            // O factură corectată înainte de confirmare își mută și rândul D100.
+            payment.SupplierLegalName = invoice.SupplierName ?? taxId;
+            payment.SupplierCountry = (invoice.SupplierCountry ?? taxId[..Math.Min(2, taxId.Length)]).ToUpperInvariant();
+            payment.SupplierTaxId = taxId;
+            payment.PaymentDate = date;
+            payment.GrossIncomeRon = lei;
         }
 
         await db.SaveChangesAsync(cancellationToken);
@@ -105,6 +135,14 @@ internal static class NonResidentSync
         {
             if (decisions.TryGetValue(payment.Id, out NonResidentTaxDecision? existing) && existing.Status == NonResidentDecisionStatus.Confirmed)
             {
+                // Regula confirmată rămâne; impozitul urmează suma facturii, dacă s-a corectat.
+                decimal due = LedgerInvariants.Round(payment.GrossIncomeRon * existing.TaxRate / 100);
+                if (payment.LedgerEntryId is null && existing.TaxDue != due)
+                {
+                    existing.TaxDue = due;
+                    existing.UpdatedAtUtc = DateTime.UtcNow;
+                }
+
                 continue;
             }
 
@@ -136,12 +174,12 @@ internal static class NonResidentSync
         }
     }
 
-    /// <summary>Plățile lunii cu decizia lor, intrarea D100 a motorului lunar (F20).</summary>
+    /// <summary>Comisioanele lunii cu decizia lor, intrarea D100 a motorului lunar.</summary>
     public static async Task<ILookup<Guid, NonResidentLine>> LinesAsync(
         IApplicationDbContext db, IReadOnlyCollection<Guid> pfaIds, DateOnly start, DateOnly end, CancellationToken cancellationToken)
     {
         List<Guid> ids = [.. pfaIds];
-        var rows = await db.NonResidentPayments.AsNoTracking()
+        var rows = await Active(db).AsNoTracking()
             .Where(p => ids.Contains(p.PfaRegistrationId) && p.PaymentDate >= start && p.PaymentDate <= end)
             .Join(db.NonResidentTaxDecisions, p => p.Id, d => d.PaymentId, (p, d) => new { Payment = p, Decision = d })
             .Select(row => new
@@ -159,7 +197,9 @@ internal static class NonResidentSync
             .ToLookup(row => row.Payment.PfaRegistrationId, row => new NonResidentLine(
                 row.Payment.Id,
                 row.Payment.CommissionInvoiceId,
-                $"Comision {row.Payment.SupplierLegalName}, plata din {AccountingJson.Date(row.Payment.PaymentDate)}",
+                row.Payment.LedgerEntryId is null
+                    ? $"Comision {row.Payment.SupplierLegalName}, factura cu data impozitării {AccountingJson.Date(row.Payment.PaymentDate)}"
+                    : $"Comision {row.Payment.SupplierLegalName}, plata din {AccountingJson.Date(row.Payment.PaymentDate)}",
                 row.Payment.PaymentDate,
                 row.Payment.SupplierLegalName,
                 row.Payment.SupplierCountry,
@@ -204,7 +244,7 @@ internal sealed class ListNonResidentDecisionsQueryHandler(IApplicationDbContext
     public async Task<Result<IReadOnlyList<NonResidentDecisionDto>>> Handle(ListNonResidentDecisionsQuery query, CancellationToken cancellationToken)
     {
         await NonResidentSync.SyncAsync(db, query.PfaId, cancellationToken);
-        return await db.NonResidentPayments.AsNoTracking()
+        return await NonResidentSync.Active(db).AsNoTracking()
             .Where(p => p.PfaRegistrationId == query.PfaId)
             .Join(db.NonResidentTaxDecisions, p => p.Id, d => d.PaymentId, (p, d) => new { p, d })
             .Where(row => query.Status == null || row.d.Status == query.Status)

@@ -100,7 +100,7 @@ internal sealed class GetDeclarationsAttentionQueryHandler(IApplicationDbContext
             .Where(t => t.ResolvedAtUtc == null)
             .Join(db.Declarations, t => t.DeclarationId, d => d.Id, (t, d) => new { d.PfaRegistrationId, d.Period, d.Type, d.Id, t.DiffJson })
             .ToListAsync(cancellationToken);
-        var waiting = await db.NonResidentPayments.AsNoTracking()
+        var waiting = await NonResident.NonResidentSync.Active(db).AsNoTracking()
             .Join(db.NonResidentTaxDecisions.Where(d => d.Status == NonResidentDecisionStatus.NeedsLegalConfirmation), p => p.Id, d => d.PaymentId, (p, d) => new { p.PfaRegistrationId, p.PaymentDate })
             .ToListAsync(cancellationToken);
 

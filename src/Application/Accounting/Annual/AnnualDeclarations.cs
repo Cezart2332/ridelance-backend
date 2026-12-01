@@ -107,7 +107,8 @@ internal sealed class AnnualDeclarationService(
             year,
             await NonResidentPaymentsAsync(pfaId, start, end, cancellationToken),
             await DeclaredD100Async(pfaId, year, cancellationToken),
-            await PaidCommissionsAsync(pfaId, start, end, cancellationToken));
+            // Comisionul vine din facturi; payout-urile din bancă nu mai sunt un control al lui.
+            paidTotal: null);
 
         List<RentWithholding> rent = await RentAsync(pfaId, start, end, rules, cancellationToken);
         bool hasContract = await db.RentalContracts.AnyAsync(c => c.PfaRegistrationId == pfaId, cancellationToken);
@@ -242,7 +243,7 @@ internal sealed class AnnualDeclarationService(
 
     private async Task<List<D207Payment>> NonResidentPaymentsAsync(Guid pfaId, DateOnly start, DateOnly end, CancellationToken cancellationToken)
     {
-        var rows = await db.NonResidentPayments.AsNoTracking()
+        var rows = await NonResident.NonResidentSync.Active(db).AsNoTracking()
             .Where(p => p.PfaRegistrationId == pfaId && p.PaymentDate >= start && p.PaymentDate <= end)
             .Join(db.NonResidentTaxDecisions, p => p.Id, d => d.PaymentId, (p, d) => new
             {
@@ -273,21 +274,6 @@ internal sealed class AnnualDeclarationService(
             .ToListAsync(cancellationToken);
         return [.. lines.Select(l => new D100Declared(
             l.Period, l.SupplierVatId ?? string.Empty, l.Value, l.Base, l.SupplierName ?? string.Empty, l.SupplierCountry ?? string.Empty, l.Rate ?? 0, l.Treaty))];
-    }
-
-    /// <summary>Comisioanele reținute la decontare în an (plățile efective către nerezidenți, ledger R21).</summary>
-    private async Task<decimal?> PaidCommissionsAsync(Guid pfaId, DateOnly start, DateOnly end, CancellationToken cancellationToken)
-    {
-        List<decimal> amounts = await db.LedgerEntries.AsNoTracking()
-            .Where(e => e.PfaRegistrationId == pfaId &&
-                        e.Category == LedgerSupport.PlatformCommissionCategory &&
-                        e.SettlementGroupId != null &&
-                        e.StornoOfEntryId == null &&
-                        e.PlatformDocumentId != null &&
-                        e.Date >= start && e.Date <= end)
-            .Select(e => e.Amount)
-            .ToListAsync(cancellationToken);
-        return amounts.Count == 0 ? null : amounts.Sum(Math.Abs);
     }
 
     private async Task<List<RentWithholding>> RentAsync(Guid pfaId, DateOnly start, DateOnly end, TaxRuleSet rules, CancellationToken cancellationToken)

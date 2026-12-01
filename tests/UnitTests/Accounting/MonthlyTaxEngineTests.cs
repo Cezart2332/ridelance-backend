@@ -72,7 +72,7 @@ public sealed class MonthlyTaxEngineTests
     {
         TaxResult result = MonthlyTaxEngine.Calculate(Input());
 
-        result.Declarations[DeclarationType.D100].Lines[0].Explanation.ShouldBe("1.000,00 × 2% = 20,00 (plata din 31.08.2026)");
+        result.Declarations[DeclarationType.D100].Lines[0].Explanation.ShouldBe("1.000,00 × 2% = 20,00 (din 31.08.2026)");
         result.Declarations[DeclarationType.D301].Lines.Select(line => line.Explanation).ShouldBe(["1.000,00 × 21% = 210,00", "600,00 × 21% = 126,00"]);
         result.Declarations[DeclarationType.D390].Lines[0].Explanation.ShouldBe("S / EE / Bolt Operations OÜ / 1.000,00");
     }

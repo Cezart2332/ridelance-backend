@@ -18,8 +18,9 @@ public enum NonResidentDecisionStatus
 }
 
 /// <summary>
-/// O plată către un nerezident (spec declarații §4): pentru Uber/Bolt, comisionul reținut la
-/// decontarea payout-ului. <see cref="PaymentDate"/> determină luna D100 (F20), nu data facturii.
+/// Un comision datorat unui nerezident (spec declarații §4), din factura de comision confirmată.
+/// <see cref="PaymentDate"/> e data impozitării facturii și determină luna D100, ca la D301 și D390;
+/// rândurile vechi, din decontări, au data decontării.
 /// </summary>
 public sealed class NonResidentPayment : Entity, IAccountingRecord
 {
@@ -27,7 +28,7 @@ public sealed class NonResidentPayment : Entity, IAccountingRecord
     public Guid PfaRegistrationId { get; set; }
     public Guid? BankTransactionId { get; set; }
 
-    /// <summary>Înregistrarea comisionului din ledger (R21), dacă plata vine din decontare.</summary>
+    /// <summary>Înregistrarea comisionului din ledger (R21): doar la rândurile vechi, din decontări.</summary>
     public Guid? LedgerEntryId { get; set; }
 
     /// <summary>Factura de comision a furnizorului juridic; din ea vin denumirea, țara și codul fiscal.</summary>

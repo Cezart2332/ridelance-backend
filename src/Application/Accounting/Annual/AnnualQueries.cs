@@ -48,7 +48,7 @@ internal static class AnnualDtos
             .ToDictionary(r => r.Type, r => new AnnualRecordDto(r.DeclarationId, r.Id, r.VersionNo, r.Status, r.Amount));
         var start = new DateOnly(data.Year, 1, 1);
         var end = new DateOnly(data.Year, 12, 31);
-        int pending = await db.NonResidentPayments.AsNoTracking()
+        int pending = await NonResident.NonResidentSync.Active(db).AsNoTracking()
             .Where(p => p.PfaRegistrationId == pfaId && p.PaymentDate >= start && p.PaymentDate <= end)
             .Join(db.NonResidentTaxDecisions.Where(d => d.Status == NonResidentDecisionStatus.NeedsLegalConfirmation), p => p.Id, d => d.PaymentId, (p, d) => d.Id)
             .CountAsync(cancellationToken);

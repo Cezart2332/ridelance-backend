@@ -125,6 +125,12 @@ internal sealed class PlatformDocumentEndpoints : IEndpoint
             return result.Match(Results.Ok, CustomResults.Problem);
         });
 
+        group.MapPost("platform-documents/{id:guid}/retry", async (
+            Guid id,
+            ICommandHandler<RetryPlatformDocumentExtractionCommand> handler,
+            CancellationToken cancellationToken) =>
+            (await handler.Handle(new RetryPlatformDocumentExtractionCommand(id), cancellationToken)).Match(Results.NoContent, CustomResults.Problem));
+
         // Doar ADMIN: permisiunea de ștergere nu o are contabilul.
         group.MapDelete("platform-documents/{id:guid}", async (
             Guid id,

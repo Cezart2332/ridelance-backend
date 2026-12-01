@@ -121,30 +121,37 @@ internal sealed class OpenRouterReceiptExtractor(
             ? new { type = "file", file = new { filename = request.FileName, file_data = dataUrl } }
             : new { type = "image_url", image_url = new { url = dataUrl } };
 
-        var payload = new
-        {
-            model = accounting.Value.ExtractionModel is { Length: > 0 } configured ? configured : config.Model,
-            reasoning = config.DocumentReasoning,
-            temperature = 0,
-            plugins = pdf ? new object[] { new { id = "file-parser", pdf = new { engine = "native" } } } : null,
-            response_format = new
+        string model = accounting.Value.ExtractionModel is { Length: > 0 } configured ? configured : config.Model;
+        object[]? plugins = pdf ? [new { id = "file-parser", pdf = new { engine = "native" } }] : null;
+        object schema = new { type = "object", properties, required = properties.Keys.ToArray(), additionalProperties = false };
+        object[] user = [new { type = "text", text = $"Fișier: {request.FileName}." }, file];
+        object[] variants =
+        [
+            new
             {
-                type = "json_schema",
-                json_schema = new
+                model,
+                reasoning = config.DocumentReasoning,
+                temperature = 0,
+                plugins,
+                response_format = new { type = "json_schema", json_schema = new { name = schemaName, strict = true, schema } },
+                messages = new object[] { new { role = "system", content = prompt }, new { role = "user", content = user } },
+            },
+            // Refuzată ca formă: același JSON, cu schema descrisă în prompt.
+            new
+            {
+                model,
+                reasoning = config.DocumentReasoning,
+                plugins,
+                response_format = new { type = "json_object" },
+                messages = new object[]
                 {
-                    name = schemaName,
-                    strict = true,
-                    schema = new { type = "object", properties, required = properties.Keys.ToArray(), additionalProperties = false },
+                    new { role = "system", content = $"{prompt} Răspunde doar cu un obiect JSON conform schemei: {JsonSerializer.Serialize(schema)}" },
+                    new { role = "user", content = user },
                 },
             },
-            messages = new object[]
-            {
-                new { role = "system", content = prompt },
-                new { role = "user", content = new object[] { new { type = "text", text = $"Fișier: {request.FileName}." }, file } },
-            },
-        };
+        ];
 
-        Result<string> body = await OpenRouterJson.SendAsync(httpClient, config, payload, logger, $"documentul {request.FileName}", cancellationToken);
+        Result<string> body = await OpenRouterJson.SendVariantsAsync(httpClient, config, variants, logger, $"documentul {request.FileName}", cancellationToken);
         if (body.IsFailure)
         {
             return Result.Failure<JsonElement>(body.Error);

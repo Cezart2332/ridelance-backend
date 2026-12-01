@@ -799,6 +799,8 @@ internal sealed class NonResidentPaymentConfiguration : IEntityTypeConfiguration
         builder.HasIndex(p => new { p.PfaRegistrationId, p.PaymentDate });
         // O înregistrare de comision e o singură plată.
         builder.HasIndex(p => p.LedgerEntryId).IsUnique().HasFilter("ledger_entry_id IS NOT NULL");
+        // O factură de comision e un singur rând D100.
+        builder.HasIndex(p => p.CommissionInvoiceId).IsUnique().HasFilter("ledger_entry_id IS NULL AND commission_invoice_id IS NOT NULL");
         builder.RestrictToPfa(p => p.PfaRegistrationId);
         builder.HasOne<BankTransaction>().WithMany().HasForeignKey(p => p.BankTransactionId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne<LedgerEntry>().WithMany().HasForeignKey(p => p.LedgerEntryId).OnDelete(DeleteBehavior.Restrict);

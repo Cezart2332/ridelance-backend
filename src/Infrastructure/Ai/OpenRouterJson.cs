@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -19,6 +20,9 @@ namespace Infrastructure.Ai;
 /// </remarks>
 internal static class OpenRouterJson
 {
+    /// <summary>Cererea a fost refuzată ca formă; o variantă mai simplă poate trece.</summary>
+    public const string BadRequestCode = "Ai.BadRequest";
+
     public static readonly JsonSerializerOptions SerializerOptions = new()
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -51,13 +55,16 @@ internal static class OpenRouterJson
 
             if (!response.IsSuccessStatusCode)
             {
+                // Mesajul furnizorului (schemă, fișier, model) e singurul care spune ce n-a plăcut cererii.
+                string? reason = ProviderMessage(body);
                 logger.LogWarning(
-                    "OpenRouter a răspuns cu {StatusCode} pentru {Context}.",
+                    "OpenRouter a răspuns cu {StatusCode} pentru {Context}: {Reason}",
                     (int)response.StatusCode,
-                    context);
+                    context,
+                    reason ?? "fără mesaj");
                 return Result.Failure<string>(Error.Failure(
-                    "Ai.RequestFailed",
-                    $"OpenRouter a răspuns cu status {(int)response.StatusCode}."));
+                    response.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.UnprocessableEntity ? BadRequestCode : "Ai.RequestFailed",
+                    $"OpenRouter a răspuns cu status {(int)response.StatusCode}{(reason is null ? string.Empty : $": {reason}")}."));
             }
 
             return Result.Success(body);
@@ -71,6 +78,79 @@ internal static class OpenRouterJson
                 "Apelul către serviciul AI a eșuat."));
         }
     }
+
+    /// <summary>
+    /// Trimite cererea și, dacă furnizorul o refuză ca formă (400), încearcă pe rând variantele mai simple.
+    /// Orice altă eroare (cheie, limită, rețea) nu se repară schimbând cererea.
+    /// </summary>
+    public static async Task<Result<string>> SendVariantsAsync(
+        HttpClient httpClient,
+        OpenRouterOptions config,
+        IReadOnlyList<object> variants,
+        ILogger logger,
+        string context,
+        CancellationToken cancellationToken)
+    {
+        var result = Result.Failure<string>(Error.Failure("Ai.RequestFailed", "Nicio cerere de trimis."));
+        foreach (object payload in variants)
+        {
+            result = await SendAsync(httpClient, config, payload, logger, context, cancellationToken);
+            if (result.IsSuccess || result.Error.Code != BadRequestCode)
+            {
+                return result;
+            }
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Mesajul din corpul unei erori OpenRouter: al furnizorului (<c>metadata.raw</c>), altfel cel general.
+    /// Tăiat scurt: ajunge pe ecranul adminului.
+    /// </summary>
+    internal static string? ProviderMessage(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            if (!document.RootElement.TryGetProperty("error", out JsonElement error) || error.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            string? message = Text(error, "message");
+            if (error.TryGetProperty("metadata", out JsonElement metadata) && metadata.ValueKind == JsonValueKind.Object && Text(metadata, "raw") is { } raw)
+            {
+                message = RawMessage(raw) ?? message;
+            }
+
+            return string.IsNullOrWhiteSpace(message) ? null : Cut(message.ReplaceLineEndings(" ").Trim().TrimEnd('.'));
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? RawMessage(string raw)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(raw);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("error", out JsonElement error) && error.ValueKind == JsonValueKind.Object
+                ? Text(error, "message")
+                : null;
+        }
+        catch (JsonException)
+        {
+            return raw;
+        }
+    }
+
+    private static string? Text(JsonElement element, string name) =>
+        element.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static string Cut(string value) => value.Length <= 300 ? value : value[..300];
 
     /// <summary>Scoate conținutul primului mesaj din răspuns, curățat de garduri de cod.</summary>
     public static Result<string> ExtractContent(string body)

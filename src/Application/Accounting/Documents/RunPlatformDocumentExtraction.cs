@@ -14,6 +14,39 @@ namespace Application.Accounting.Documents;
 /// <summary>Citirea unui document din coadă (rulată de jobul de extracție).</summary>
 public sealed record RunPlatformDocumentExtractionCommand(Guid PlatformDocumentId) : ICommand;
 
+/// <summary><c>POST /accounting/platform-documents/{id}/retry</c> — pune din nou la citit un document a cărui citire a eșuat.</summary>
+public sealed record RetryPlatformDocumentExtractionCommand(Guid PlatformDocumentId) : ICommand;
+
+internal sealed class RetryPlatformDocumentExtractionCommandHandler(IApplicationDbContext db) : ICommandHandler<RetryPlatformDocumentExtractionCommand>
+{
+    private static readonly Error NotFailed = Error.Conflict("Accounting.ExtractionNotFailed", "Doar un document cu citirea eșuată se citește din nou.");
+
+    public async Task<Result> Handle(RetryPlatformDocumentExtractionCommand command, CancellationToken cancellationToken)
+    {
+        PlatformDocument? document = await db.PlatformDocuments.SingleOrDefaultAsync(d => d.Id == command.PlatformDocumentId, cancellationToken);
+        if (document is null)
+        {
+            return Result.Failure(AccountingErrors.DocumentNotFound);
+        }
+
+        if (document.Status != PlatformDocumentStatus.ExtractionFailed)
+        {
+            return Result.Failure(NotFailed);
+        }
+
+        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, document.PfaRegistrationId, document.Period, cancellationToken);
+        if (writable.IsFailure)
+        {
+            return writable;
+        }
+
+        document.Status = PlatformDocumentStatus.Extracting;
+        document.ExtractionError = null;
+        await db.SaveChangesAsync(cancellationToken);
+        return Result.Success();
+    }
+}
+
 /// <summary>
 /// Extracția (spec B1): textul PDF (PdfPig), apelul la model cu schemă JSON strictă, o
 /// <see cref="DocumentExtraction"/> nouă, apoi verificările deterministe decid

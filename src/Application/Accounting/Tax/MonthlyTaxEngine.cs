@@ -80,7 +80,7 @@ public sealed record TaxEngineSettings(
 /// regulile cu toate versiunile lor (valabilitatea se aplică la data fiecărei facturi), cursurile
 /// și setarea art. 317 cu istoricul ei.
 /// </summary>
-/// <param name="NonResident">Plățile către nerezidenți din lună (data plății, F20), cu decizia lor.</param>
+/// <param name="NonResident">Comisioanele nerezidenților din lună (din facturi), cu decizia lor.</param>
 public sealed record PfaTaxInput(
     string Period,
     IReadOnlyList<TaxInvoice> Invoices,
@@ -94,7 +94,7 @@ public sealed record PfaTaxInput(
     IReadOnlyList<NonResidentLine>? NonResident = null,
     IReadOnlyList<Annual.RentWithholding>? Rent = null);
 
-/// <summary>O plată către nerezident din luna D100, cu decizia de impozit (spec declarații F20–F25).</summary>
+/// <summary>Un comision datorat unui nerezident în luna D100, cu decizia de impozit (spec declarații F21–F25).</summary>
 /// <param name="SourceDocumentId">Factura de comision a plății (sursa rândului D100).</param>
 public sealed record NonResidentLine(
     Guid PaymentId,
@@ -185,7 +185,7 @@ public static class MonthlyTaxEngine
             CalculateInvoice(input, invoice, blocking, d301);
         }
 
-        // F20: D100 din plățile lunii (data plății/decontării), cu decizia de impozit a fiecăreia.
+        // D100 din aceleași facturi de comision (luna datei impozitării), cu decizia de impozit a fiecăreia.
         (List<TaxLine> d100, List<string> d100Blockers) = NonResidentLines(input);
 
         // F41: reținerea pe chiria plătită unei persoane fizice, în luna plății.
@@ -299,7 +299,7 @@ public static class MonthlyTaxEngine
 
             lines.Add(new TaxLine(
                 source, payment.Label, D100CommissionRule, payment.GrossIncomeRon, payment.GrossIncomeRon, payment.Rate, payment.TaxDue, "RON", null,
-                $"{Calculation(payment.GrossIncomeRon, payment.Rate, payment.TaxDue)} (plata din {AccountingJson.Date(payment.PaymentDate)})",
+                $"{Calculation(payment.GrossIncomeRon, payment.Rate, payment.TaxDue)} (din {AccountingJson.Date(payment.PaymentDate)})",
                 payment.SupplierName, payment.SupplierCountry, payment.SupplierTaxId, null,
                 payment.Treaty, payment.ResidenceCertValidFrom, payment.ResidenceCertValidTo, [source]));
         }

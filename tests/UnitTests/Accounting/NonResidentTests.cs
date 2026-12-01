@@ -15,7 +15,7 @@ using Xunit;
 
 namespace UnitTests.Accounting;
 
-/// <summary>Spec declarații F20–F25: plata către nerezident din decontare, decizia și confirmarea Adminului.</summary>
+/// <summary>Spec declarații F20–F25: D100 din factura de comision, decizia și confirmarea Adminului.</summary>
 public sealed class NonResidentTests : IDisposable
 {
     private readonly ApplicationDbContext _db = new(
@@ -25,6 +25,7 @@ public sealed class NonResidentTests : IDisposable
     private readonly Guid _pfa = Guid.NewGuid();
     private readonly Guid _admin = Guid.NewGuid();
     private readonly SupplierTaxProfile _bolt;
+    private readonly Guid _invoice;
 
     public NonResidentTests()
     {
@@ -40,42 +41,89 @@ public sealed class NonResidentTests : IDisposable
         };
         _db.SupplierTaxProfiles.Add(_bolt);
 
-        // Septembrie: raportul și factura de comision; comisionul se reține la decontarea din 05.10.
-        Guid report = Document(PlatformDocumentType.PlatformReport, null);
-        Document(PlatformDocumentType.CommissionInvoice, "EE102090374");
-        _db.LedgerEntries.Add(new LedgerEntry
-        {
-            Id = Guid.NewGuid(), PfaRegistrationId = _pfa, Date = new DateOnly(2026, 10, 5), DocumentLabel = "Extras", Source = LedgerSource.Bolt,
-            Description = "Comision Bolt", TransactionType = LedgerTransactionType.Expense, PaymentMethod = PaymentMethod.Bank, Amount = -350m,
-            Category = LedgerSupport.PlatformCommissionCategory, SettlementGroupId = Guid.NewGuid(), PlatformDocumentId = report,
-            Status = LedgerEntryStatus.Verified, AccountingPeriod = "2026-10",
-        });
+        // Septembrie: raportul și factura de comision. Nicio bancă și niciun payout.
+        Document(PlatformDocumentType.PlatformReport, null);
+        _invoice = Document(PlatformDocumentType.CommissionInvoice, "EE102090374", 350m);
         _db.SaveChanges();
     }
 
     public void Dispose() => _db.Dispose();
 
-    /// <summary>F20, F21: plata are data decontării și furnizorul juridic din factură; cota din tratat, codul 634.</summary>
+    /// <summary>D100 din factura de comision, fără bancă: luna datei impozitării, ca D301; cota din tratat, codul 634.</summary>
     [Fact]
-    public async Task F20_F21_TheSettlementCommissionIsAPaymentOnItsSettlementDate()
+    public async Task D100_comes_from_the_commission_invoice_alone()
     {
         await NonResidentSync.SyncAsync(_db, _pfa, CancellationToken.None);
         await NonResidentSync.SyncAsync(_db, _pfa, CancellationToken.None);
 
         NonResidentPayment payment = await _db.NonResidentPayments.SingleAsync();
-        (payment.PaymentDate, payment.SupplierTaxId, payment.SupplierCountry, payment.GrossIncomeRon).ShouldBe((new DateOnly(2026, 10, 5), "EE102090374", "EE", 350m));
+        (payment.PaymentDate, payment.SupplierTaxId, payment.SupplierCountry, payment.GrossIncomeRon, payment.CommissionInvoiceId)
+            .ShouldBe((new DateOnly(2026, 9, 30), "EE102090374", "EE", 350m, (Guid?)_invoice));
         NonResidentTaxDecision decision = await _db.NonResidentTaxDecisions.SingleAsync();
         (decision.TaxRate, decision.TaxDue, decision.ObligationCode, decision.Status).ShouldBe((2m, 7m, "634", NonResidentDecisionStatus.Auto));
 
-        (await NonResidentSync.LinesAsync(_db, [_pfa], new DateOnly(2026, 9, 1), new DateOnly(2026, 9, 30), CancellationToken.None))[_pfa].ShouldBeEmpty();
-        (await NonResidentSync.LinesAsync(_db, [_pfa], new DateOnly(2026, 10, 1), new DateOnly(2026, 10, 31), CancellationToken.None))[_pfa].ShouldHaveSingleItem();
+        (await Lines(9)).ShouldHaveSingleItem().TaxDue.ShouldBe(7m);
+        (await Lines(10)).ShouldBeEmpty();
     }
+
+    /// <summary>O factură corectată mută rândul; una scoasă din confirmare sau ștearsă iese din D100.</summary>
+    [Fact]
+    public async Task The_line_follows_its_invoice()
+    {
+        await NonResidentSync.SyncAsync(_db, _pfa, CancellationToken.None);
+        DocumentExtraction extraction = await _db.DocumentExtractions.SingleAsync(e => e.PlatformDocumentId == _invoice);
+        (extraction.CommissionAmount, extraction.TaxPointDate) = (400m, new DateOnly(2026, 10, 1));
+        await _db.SaveChangesAsync();
+        await NonResidentSync.SyncAsync(_db, _pfa, CancellationToken.None);
+        (await Lines(9)).ShouldBeEmpty();
+        (await Lines(10)).ShouldHaveSingleItem().TaxDue.ShouldBe(8m);
+
+        PlatformDocument document = await _db.PlatformDocuments.SingleAsync(d => d.Id == _invoice);
+        document.Status = PlatformDocumentStatus.NeedsReview;
+        await _db.SaveChangesAsync();
+        await NonResidentSync.SyncAsync(_db, _pfa, CancellationToken.None);
+        (await Lines(10)).ShouldBeEmpty();
+        (await _db.NonResidentPayments.CountAsync()).ShouldBe(1);
+    }
+
+    /// <summary>O perioadă declarată deja din decontare nu primește încă un rând din factură.</summary>
+    [Fact]
+    public async Task An_old_settlement_is_not_taxed_twice()
+    {
+        _db.NonResidentPayments.Add(new NonResidentPayment
+        {
+            Id = Guid.NewGuid(), PfaRegistrationId = _pfa, LedgerEntryId = Guid.NewGuid(), CommissionInvoiceId = _invoice, SupplierLegalName = "Bolt Operations OÜ",
+            SupplierCountry = "EE", SupplierTaxId = "EE102090374", PaymentDate = new DateOnly(2026, 10, 5), GrossIncomeRon = 350m,
+        });
+        await _db.SaveChangesAsync();
+
+        await NonResidentSync.SyncAsync(_db, _pfa, CancellationToken.None);
+
+        (await _db.NonResidentPayments.CountAsync()).ShouldBe(1);
+        (await Lines(9)).ShouldBeEmpty();
+        (await Lines(10)).ShouldHaveSingleItem();
+    }
+
+    /// <summary>Fără data impozitării luna nu se ghicește: nici D301, nici D100.</summary>
+    [Fact]
+    public async Task An_invoice_without_tax_point_has_no_line()
+    {
+        (await _db.DocumentExtractions.SingleAsync(e => e.PlatformDocumentId == _invoice)).TaxPointDate = null;
+        await _db.SaveChangesAsync();
+
+        await NonResidentSync.SyncAsync(_db, _pfa, CancellationToken.None);
+
+        (await _db.NonResidentPayments.AnyAsync()).ShouldBeFalse();
+    }
+
+    private async Task<List<NonResidentLine>> Lines(int month) =>
+        [.. (await NonResidentSync.LinesAsync(_db, [_pfa], new DateOnly(2026, month, 1), new DateOnly(2026, month, 1).AddMonths(1).AddDays(-1), CancellationToken.None))[_pfa]];
 
     /// <summary>F23: certificat expirat → în coada de confirmare; după confirmarea Adminului, decizia nu se mai schimbă.</summary>
     [Fact]
     public async Task F23_AnAdminConfirmationFreezesTheDecision()
     {
-        _bolt.ResidenceCertValidTo = new DateOnly(2026, 9, 30);
+        _bolt.ResidenceCertValidTo = new DateOnly(2026, 9, 15);
         await _db.SaveChangesAsync();
 
         IReadOnlyList<NonResidentDecisionDto> queue = (await new ListNonResidentDecisionsQueryHandler(_db)
@@ -95,7 +143,7 @@ public sealed class NonResidentTests : IDisposable
         (frozen.Status, frozen.TaxRate).ShouldBe((NonResidentDecisionStatus.Confirmed, 16m));
     }
 
-    private Guid Document(PlatformDocumentType type, string? vatId)
+    private Guid Document(PlatformDocumentType type, string? vatId, decimal? commission = null)
     {
         var file = new Document { Id = Guid.NewGuid(), OriginalFileName = $"{type}.pdf", ContentType = "application/pdf", Origin = DocumentOrigin.AccountingUpload };
         var document = new PlatformDocument
@@ -108,7 +156,7 @@ public sealed class NonResidentTests : IDisposable
         _db.DocumentExtractions.Add(new DocumentExtraction
         {
             Id = Guid.NewGuid(), PlatformDocumentId = document.Id, Version = 1, IsCurrent = true,
-            SupplierName = "Bolt Operations OÜ", SupplierCountry = "EE", SupplierVatId = vatId, TaxPointDate = new DateOnly(2026, 9, 30),
+            SupplierName = "Bolt Operations OÜ", SupplierCountry = "EE", SupplierVatId = vatId, TaxPointDate = new DateOnly(2026, 9, 30), CommissionAmount = commission, Currency = "RON",
         });
         return document.Id;
     }
