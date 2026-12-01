@@ -16,6 +16,12 @@ internal static class LedgerErrors
 
     public static readonly Error Locked = Error.Conflict("Accounting.LedgerEntryLocked", "Înregistrarea e blocată; se corectează doar prin corecție controlată.");
 
+    public static readonly Error NotOwnEntry = Error.Conflict(
+        "Accounting.LedgerEntryNotOwn", "Se șterg doar înregistrările adăugate de tine. Rapoartele Z se șterg din Casă de marcat.");
+
+    public static readonly Error Linked = Error.Conflict(
+        "Accounting.LedgerEntryLinked", "Înregistrarea e legată de alt document sau de altă înregistrare și nu poate fi ștearsă.");
+
     public static readonly Error CategoryRequired = Error.Conflict("Accounting.CategoryRequired", "Alege categoria cheltuielii înainte de verificare.");
 
     public static readonly Error ClassificationRequired = Error.Conflict(

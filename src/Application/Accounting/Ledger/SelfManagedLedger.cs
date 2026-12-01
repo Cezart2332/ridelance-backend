@@ -2,7 +2,6 @@ using Application.Abstractions.Authentication;
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
 using Application.Accounting.Contracts;
-using Application.Accounting.Documents;
 using Domain.Accounting;
 using Microsoft.EntityFrameworkCore;
 using SharedKernel;
@@ -16,7 +15,7 @@ namespace Application.Accounting.Ledger;
 /// </summary>
 public sealed record AddOwnLedgerEntryCommand(Guid PfaId, ManualLedgerEntryRequest Request) : ICommand<LedgerEntryDto>;
 
-/// <summary>Șterge o înregistrare trecută de titular, cât timp luna ei e deschisă.</summary>
+/// <summary>Anulează o înregistrare trecută de titular, cât timp luna ei e deschisă.</summary>
 public sealed record DeleteOwnLedgerEntryCommand(Guid PfaId, Guid EntryId) : ICommand;
 
 internal sealed class AddOwnLedgerEntryCommandHandler(ICommandHandler<CreateManualLedgerEntryCommand, LedgerEntryDto> manual)
@@ -38,23 +37,51 @@ internal sealed class DeleteOwnLedgerEntryCommandHandler(IApplicationDbContext d
         LedgerEntry? entry = await db.LedgerEntries
             .FirstOrDefaultAsync(e => e.Id == command.EntryId && e.PfaRegistrationId == command.PfaId, cancellationToken);
 
-        // Doar ce a trecut el: un rând importat sau corectat de contabil nu e al lui de șters.
-        if (entry is null || entry.Source != LedgerSource.Manual)
+        // O înregistrare cu suma 0 e deja ștearsă.
+        if (entry is null || entry.Source == LedgerSource.Manual && entry.Amount == 0)
         {
             return Result.Failure(LedgerErrors.EntryNotFound);
         }
 
-        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, command.PfaId, LedgerSupport.PeriodOf(entry.Date), cancellationToken);
-        if (writable.IsFailure)
+        // Doar ce a trecut el: un rând importat sau corectat de contabil nu e al lui de șters.
+        if (entry.Source != LedgerSource.Manual || entry.CreatedByUserId != userContext.UserId)
         {
-            return writable;
+            return Result.Failure(LedgerErrors.NotOwnEntry);
         }
 
+        Result editable = await UpdateLedgerEntryCommandHandler.EnsureEditableAsync(db, entry, cancellationToken);
+        if (editable.IsFailure)
+        {
+            return editable;
+        }
+
+        if (await IsLinkedAsync(entry, cancellationToken))
+        {
+            return Result.Failure(LedgerErrors.Linked);
+        }
+
+        // Nimic contabil nu se șterge fizic: rândul rămâne cu suma 0, iar ce era în el, în audit.
         AccountingAudit.Record(
-            db, command.PfaId, nameof(LedgerEntry), entry.Id, "DELETE_OWN", new { entry.Date, entry.Description, entry.Amount }, null,
+            db, command.PfaId, nameof(LedgerEntry), entry.Id, "DELETE_OWN",
+            new { entry.Date, entry.DocumentLabel, entry.Description, entry.TransactionType, entry.PaymentMethod, entry.Amount, entry.Category }, null,
             "Ștearsă de titular (PFAlone).", userContext.UserId);
-        db.LedgerEntries.Remove(entry);
+        LedgerSupport.Void(entry, $"{entry.Description} (ștearsă de titular).");
         await db.SaveChangesAsync(cancellationToken);
         return Result.Success();
+    }
+
+    /// <summary>Altceva se sprijină pe înregistrare: un document, o plată, un activ sau o corecție.</summary>
+    private async Task<bool> IsLinkedAsync(LedgerEntry entry, CancellationToken cancellationToken)
+    {
+        Guid id = entry.Id;
+        return entry.BankTransactionId is not null || entry.EFacturaMessageId is not null ||
+               entry.StornoOfEntryId is not null || entry.CorrectsEntryId is not null ||
+               await db.LedgerEntries.AnyAsync(e => e.StornoOfEntryId == id || e.CorrectsEntryId == id, cancellationToken) ||
+               await db.PeriodCorrections.AnyAsync(c => c.LedgerEntryId == id, cancellationToken) ||
+               await db.ExpenseDocuments.AnyAsync(d => d.LedgerEntryId == id, cancellationToken) ||
+               await db.PfaAssets.AnyAsync(a => a.AcquisitionEntryId == id, cancellationToken) ||
+               await db.NonResidentPayments.AnyAsync(p => p.LedgerEntryId == id, cancellationToken) ||
+               await db.RentPayments.AnyAsync(p => p.LedgerEntryId == id, cancellationToken) ||
+               await db.LedgerMatchProposals.AnyAsync(p => p.LedgerEntryId == id, cancellationToken);
     }
 }

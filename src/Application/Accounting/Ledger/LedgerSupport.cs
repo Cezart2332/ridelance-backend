@@ -77,6 +77,31 @@ internal static class LedgerSupport
         };
     }
 
+    /// <summary>
+    /// Anularea unei înregistrări: rămâne ca urmă, cu suma 0, fără efect în registre, taxe sau controale.
+    /// Nimic contabil nu se șterge fizic. Cheia de import se eliberează.
+    /// </summary>
+    public static void Void(LedgerEntry entry, string description)
+    {
+        entry.ExternalId = entry.ExternalId is null ? null : $"{entry.ExternalId}:void:{Guid.NewGuid():N}";
+        entry.Amount = 0;
+        entry.PersonalAmount = 0;
+        entry.TransactionType = LedgerTransactionType.Other;
+        entry.Category = null;
+        entry.VehicleRelated = false;
+        entry.DeductibilityType = null;
+        entry.DeductiblePercent = null;
+        entry.DeductibleAmount = null;
+        entry.DeductibilitySettingId = null;
+        entry.DeductibilityRuleId = null;
+        entry.DeductibilityValidFrom = null;
+        entry.ProposedClassification = null;
+        entry.FixedAssetReview = FixedAssetReview.None;
+        entry.Status = LedgerEntryStatus.Verified;
+        entry.ReconciliationStatus = ReconciliationStatus.Matched;
+        entry.Description = Cut($"Anulată: {description}", DescriptionLength);
+    }
+
     public static string Cut(string value, int length) => value.Length <= length ? value : value[..length];
 
     /// <summary>

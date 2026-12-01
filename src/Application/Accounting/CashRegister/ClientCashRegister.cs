@@ -185,19 +185,8 @@ internal static class ClientCashSupport
         }
     }
 
-    /// <summary>
-    /// Înregistrarea rămâne în ledger, cu suma 0 și motivul ei: nimic contabil nu se șterge fizic. Cheia de
-    /// import se eliberează, ca același raport să poată fi declarat din nou.
-    /// </summary>
-    public static void VoidEntry(LedgerEntry entry)
-    {
-        entry.ExternalId = entry.ExternalId is null ? null : $"{entry.ExternalId}:void:{Guid.NewGuid():N}";
-        entry.Amount = 0;
-        entry.TransactionType = LedgerTransactionType.Other;
-        entry.Status = LedgerEntryStatus.Verified;
-        entry.ReconciliationStatus = ReconciliationStatus.Matched;
-        entry.Description = LedgerSupport.Cut($"Anulată: {entry.DocumentLabel} șters de PFA.", LedgerSupport.DescriptionLength);
-    }
+    /// <summary>Același raport poate fi declarat din nou după anulare.</summary>
+    public static void VoidEntry(LedgerEntry entry) => LedgerSupport.Void(entry, $"{entry.DocumentLabel} șters de PFA.");
 }
 
 internal sealed class GetClientCashRegisterQueryHandler(IApplicationDbContext db, IUserContext userContext)

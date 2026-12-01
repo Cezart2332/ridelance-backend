@@ -147,8 +147,8 @@ internal sealed class GetClientTransactionsQueryHandler(IApplicationDbContext db
 
         List<LedgerEntry> entries = await db.LedgerEntries.AsNoTracking()
             .Where(e => e.PfaRegistrationId == pfaId && e.Date >= query.From && e.Date <= query.To &&
-                        // Încasarea unui raport Z șters de PFA rămâne cu suma 0, doar ca urmă.
-                        !(e.Source == LedgerSource.CashZ && e.Amount == 0))
+                        // Ce a șters PFA-ul (un raport Z, o înregistrare a lui) rămâne cu suma 0, doar ca urmă.
+                        !(e.Amount == 0 && (e.Source == LedgerSource.CashZ || e.Source == LedgerSource.Manual)))
             .ToListAsync(cancellationToken);
         List<ClientTransactionDto> rows = ClientLedger.Rows(entries);
         IReadOnlyList<MatchProposalDto> proposals = (await new ListMatchProposalsQueryHandler(db).Handle(new ListMatchProposalsQuery(pfaId), cancellationToken)).Value;
