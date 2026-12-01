@@ -68,6 +68,9 @@ public sealed class CashRegisterState : Entity, IAccountingRecord
     public DateOnly? ActivationDate { get; set; }
     public Guid? VerifiedByUserId { get; set; }
 
+    /// <summary>De când își declară PFA-ul rapoartele Z în „Casă de marcat”.</summary>
+    public DateTime? ClientEnabledAtUtc { get; set; }
+
     /// <summary>Dovada de fiscalizare, obligatorie pentru <c>Active</c>.</summary>
     public Guid? EvidenceDocumentId { get; set; }
 

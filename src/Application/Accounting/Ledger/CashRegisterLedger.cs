@@ -6,7 +6,7 @@ using SharedKernel;
 
 namespace Application.Accounting.Ledger;
 
-/// <summary>Un bon emis de casa de marcat, cum vine de la FiscalLink sau din alt import.</summary>
+/// <summary>Un bon emis de casa de marcat, cum vine dintr-un import.</summary>
 public sealed record FiscalReceiptInput(string RegisterSerial, string Number, DateTime IssuedAtUtc, decimal Total, string? ExternalId = null);
 
 /// <summary>
@@ -74,6 +74,18 @@ internal sealed class RecordFiscalReceiptsCommandHandler(IApplicationDbContext d
 
         await db.SaveChangesAsync(cancellationToken);
         return added;
+    }
+}
+
+/// <summary>Numărul raportului Z, comparat fără zerourile din față („0024” e „24”).</summary>
+internal static class ZNumbers
+{
+    public static bool Same(string a, string b) => string.Equals(Normalize(a), Normalize(b), StringComparison.OrdinalIgnoreCase);
+
+    private static string Normalize(string number)
+    {
+        string trimmed = number.Trim().TrimStart('0');
+        return trimmed.Length == 0 ? "0" : trimmed;
     }
 }
 

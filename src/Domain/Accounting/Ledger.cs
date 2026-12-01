@@ -192,7 +192,7 @@ public sealed class ZReport : Entity, IAccountingRecord
     public string ZNumber { get; set; } = string.Empty;
     public decimal Total { get; set; }
 
-    /// <summary>Seria casei de marcat (FiscalLink), dacă se știe.</summary>
+    /// <summary>Seria casei de marcat, dacă se știe.</summary>
     public string? RegisterSerial { get; set; }
 
     /// <summary>Din total, încasat numerar și cu cardul, când raportul le arată separat.</summary>
@@ -200,6 +200,44 @@ public sealed class ZReport : Entity, IAccountingRecord
     public decimal? TotalCard { get; set; }
     public Guid? DocumentId { get; set; }
     public Guid? LedgerEntryId { get; set; }
+
+    /// <summary>PFA-ul care l-a declarat în „Casă de marcat”; <c>null</c> la cele încărcate de contabil sau importate.</summary>
+    public Guid? DeclaredByUserId { get; set; }
+
+    /// <summary>Șters de PFA: rândul rămâne ca urmă, dar nu mai apare în nicio citire (filtru global).</summary>
+    public DateTime? VoidedAtUtc { get; set; }
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime? UpdatedAtUtc { get; set; }
+}
+
+/// <summary>
+/// Închiderea unei luni a casei de marcat: numerarul din raportul de memorie fiscală (MF), declarat de
+/// PFA. E doar o verificare față de rapoartele Z; nu creează încasări.
+/// </summary>
+public sealed class CashRegisterMonth : Entity, IAccountingRecord
+{
+    public Guid Id { get; set; }
+    public Guid PfaRegistrationId { get; set; }
+
+    /// <summary>Luna, <c>yyyy-MM</c>.</summary>
+    public string Period { get; set; } = string.Empty;
+    public decimal Cash { get; set; }
+
+    /// <summary>
+    /// Luna era încheiată la confirmare și neatinsă de atunci. Orice raport Z schimbat după o trece pe
+    /// <c>false</c>; potrivirea cu suma rapoartelor Z se calculează la citire.
+    /// </summary>
+    public bool Confirmed { get; set; }
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+    public DateTime UpdatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
+/// <summary>Un fișier al raportului MF atașat închiderii lunii.</summary>
+public sealed class CashRegisterMonthDocument : Entity, IAccountingRecord
+{
+    public Guid Id { get; set; }
+    public Guid CashRegisterMonthId { get; set; }
+    public Guid DocumentId { get; set; }
     public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
 }
 
@@ -236,7 +274,7 @@ public sealed class FiscalReceipt : Entity, IAccountingRecord
     public DateTime IssuedAtUtc { get; set; }
     public decimal Total { get; set; }
 
-    /// <summary>Comanda FiscalLink care l-a tipărit, dacă vine de acolo.</summary>
+    /// <summary>Id-ul bonului în sursa din care a fost importat.</summary>
     public string? ExternalId { get; set; }
 
     /// <summary>Raportul Z care îl închide, după ce există.</summary>

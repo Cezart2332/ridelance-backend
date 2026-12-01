@@ -118,6 +118,8 @@ public interface IApplicationDbContext
     DbSet<LedgerEntry> LedgerEntries { get; }
     DbSet<ExpenseDocument> ExpenseDocuments { get; }
     DbSet<ZReport> ZReports { get; }
+    DbSet<CashRegisterMonth> CashRegisterMonths { get; }
+    DbSet<CashRegisterMonthDocument> CashRegisterMonthDocuments { get; }
     DbSet<PfaAsset> PfaAssets { get; }
     DbSet<PfaMonthCheck> PfaMonthChecks { get; }
 
@@ -164,7 +166,6 @@ public interface IApplicationDbContext
     DbSet<Domain.Accounting.InventoryItem> InventoryItems { get; }
     DbSet<Domain.Accounting.AccountingYear> AccountingYears { get; }
     DbSet<Domain.Accounting.ReconciliationExplanation> ReconciliationExplanations { get; }
-    DbSet<Domain.FiscalLink.FiscalLinkClient> FiscalLinkClients { get; }
     DbSet<OfficeAppointment> OfficeAppointments { get; }
     DbSet<OfficeScheduleDay> OfficeScheduleDays { get; }
     DbSet<OfficeBlockedSlot> OfficeBlockedSlots { get; }

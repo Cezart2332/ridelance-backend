@@ -137,13 +137,6 @@ public static class DependencyInjection
         services.AddHttpClient<IEldriveService, Infrastructure.Eldrive.EldriveService>(client =>
             client.Timeout = TimeSpan.FromSeconds(20));
 
-        // FiscalLink: casele de marcat ale PFA-urilor (cheia de gestiune).
-        services.Configure<Infrastructure.FiscalLink.FiscalLinkOptions>(configuration.GetSection(Infrastructure.FiscalLink.FiscalLinkOptions.SectionName));
-        services.AddHttpClient<IFiscalLinkService, Infrastructure.FiscalLink.FiscalLinkService>(client =>
-            client.Timeout = TimeSpan.FromSeconds(20));
-        services.AddHttpClient<IFiscalLinkAccountingService, Infrastructure.FiscalLink.FiscalLinkAccountingService>(client =>
-            client.Timeout = TimeSpan.FromSeconds(30));
-
         // localitati.dev: codul poștal din județ și localitate, în formularele de adresă.
         services.Configure<Infrastructure.Localities.LocalitatiOptions>(
             configuration.GetSection(Infrastructure.Localities.LocalitatiOptions.SectionName));

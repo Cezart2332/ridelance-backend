@@ -124,6 +124,8 @@ public sealed class ApplicationDbContext(
     public DbSet<LedgerEntry> LedgerEntries { get; set; }
     public DbSet<ExpenseDocument> ExpenseDocuments { get; set; }
     public DbSet<ZReport> ZReports { get; set; }
+    public DbSet<CashRegisterMonth> CashRegisterMonths { get; set; }
+    public DbSet<CashRegisterMonthDocument> CashRegisterMonthDocuments { get; set; }
     public DbSet<PfaAsset> PfaAssets { get; set; }
     public DbSet<PfaMonthCheck> PfaMonthChecks { get; set; }
 
@@ -170,7 +172,6 @@ public sealed class ApplicationDbContext(
     public DbSet<Domain.Accounting.InventoryItem> InventoryItems { get; set; }
     public DbSet<Domain.Accounting.AccountingYear> AccountingYears { get; set; }
     public DbSet<Domain.Accounting.ReconciliationExplanation> ReconciliationExplanations { get; set; }
-    public DbSet<Domain.FiscalLink.FiscalLinkClient> FiscalLinkClients { get; set; }
     public DbSet<OfficeAppointment> OfficeAppointments { get; set; }
     public DbSet<OfficeScheduleDay> OfficeScheduleDays { get; set; }
     public DbSet<OfficeBlockedSlot> OfficeBlockedSlots { get; set; }

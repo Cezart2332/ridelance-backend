@@ -205,7 +205,12 @@ internal sealed class UploadZReportCommandHandler(
         }
 
         string zNumber = number.Trim();
-        if (await db.ZReports.AnyAsync(z => z.PfaRegistrationId == command.PfaId && z.ZNumber == zNumber && z.Date == date, cancellationToken))
+        // Și declarat de PFA ca „0125”: același raport, o singură încasare.
+        List<string> sameDay = await db.ZReports
+            .Where(z => z.PfaRegistrationId == command.PfaId && z.Date == date)
+            .Select(z => z.ZNumber)
+            .ToListAsync(cancellationToken);
+        if (sameDay.Exists(existing => ZNumbers.Same(existing, zNumber)))
         {
             return Result.Failure<ZReportUploadResult>(LedgerUploadErrors.ZDuplicate(zNumber));
         }

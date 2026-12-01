@@ -129,7 +129,7 @@ Spec-ul cere să extindem ce există, nu să creăm entități paralele.
 2. **R20–R22 + R40–R43**: payout-ul nu mai e venit (`NeedsReconciliation`, exclus din RJIP și REF); reconcilierea cu raportul produce brut + comision la data decontării, cu `SettlementGroupId`; contrapartidele titular / ANAF / conturi proprii.
 3. **R01–R04b**: potrivirea factură e-Factura ↔ bancă și starea facturii; R01 fără deductibilitate automată până la document.
 4. **R30–R36**: bonul cu linii business/personal, CUI beneficiar, „Cum ai plătit?”.
-5. **R10–R12, R24–R25**: bonuri și Z din casa de marcat (FiscalLink, după spec-ul registrului), control cash platformă ↔ Z.
+5. **R10–R12, R24–R25**: bonuri și Z din casa de marcat, control cash platformă ↔ Z.
 6. **Reconciliere Admin + închiderea lunii** pe controale, snapshot, redeschidere cu motiv; corecții prin stornare.
 7. **UX Tranzacții PFA**.
 

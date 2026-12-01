@@ -103,7 +103,7 @@ internal static class MonthReconciliation
         [
             await OpenBankingAsync(db, pfaId, pfa.UserId, nowUtc, cancellationToken),
             await EFacturaAsync(db, pfaId, end, cancellationToken),
-            await CashRegisterAsync(db, pfaId, start, end, entries, cancellationToken),
+            await WithFiscalMemoryAsync(db, pfaId, period, start, end, await CashRegisterAsync(db, pfaId, start, end, entries, cancellationToken), cancellationToken),
             await PlatformDocumentsAsync(db, pfaId, period, Platform.Bolt, entries, cancellationToken),
             await PlatformDocumentsAsync(db, pfaId, period, Platform.Uber, entries, cancellationToken),
             await UnreconciledPayoutsAsync(db, pfaId, period, entries, cancellationToken),
@@ -244,6 +244,33 @@ internal static class MonthReconciliation
             _ => (false, "Importul SPV n-a rulat după sfârșitul lunii."),
         };
         return new ReconciliationControlDto(ReconciliationControl.EFactura, passed, true, detail);
+    }
+
+    /// <summary>
+    /// Numerarul din raportul MF, declarat de PFA, lângă suma rapoartelor Z. Informativ: nu blochează luna,
+    /// fiindcă doar PFA-ul îl poate corecta.
+    /// </summary>
+    private static async Task<ReconciliationControlDto> WithFiscalMemoryAsync(
+        IApplicationDbContext db, Guid pfaId, string period, DateOnly start, DateOnly end, ReconciliationControlDto control, CancellationToken cancellationToken)
+    {
+        decimal? declared = await db.CashRegisterMonths.AsNoTracking()
+            .Where(m => m.PfaRegistrationId == pfaId && m.Period == period)
+            .Select(m => (decimal?)m.Cash)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (declared is not { } cash)
+        {
+            return control;
+        }
+
+        decimal z = await db.ZReports.AsNoTracking()
+            .Where(r => r.PfaRegistrationId == pfaId && r.Date >= start && r.Date <= end)
+            .SumAsync(r => r.TotalCash ?? r.Total, cancellationToken);
+        return control with
+        {
+            Detail = cash == z
+                ? $"{control.Detail} MF {Lei(cash)} = Z."
+                : $"{control.Detail} MF {Lei(cash)}, Z {Lei(z)}: diferență {Lei(cash - z)}.",
+        };
     }
 
     /// <summary>Casa de marcat: un Z pentru fiecare zi cu bonuri, iar bonurile dau totalul Z-ului (R12).</summary>

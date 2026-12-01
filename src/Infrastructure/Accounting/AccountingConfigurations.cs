@@ -675,10 +675,37 @@ internal sealed class ZReportConfiguration : IEntityTypeConfiguration<ZReport>
         builder.Property(z => z.TotalCash).AsMoney();
         builder.Property(z => z.TotalCard).AsMoney();
         builder.Property(z => z.RegisterSerial).HasMaxLength(32);
-        builder.HasIndex(z => new { z.PfaRegistrationId, z.RegisterSerial, z.ZNumber, z.Date }).IsUnique().AreNullsDistinct(false);
+        builder.HasIndex(z => new { z.PfaRegistrationId, z.RegisterSerial, z.ZNumber, z.Date }).IsUnique().AreNullsDistinct(false).HasFilter("voided_at_utc IS NULL");
+        builder.HasQueryFilter(z => z.VoidedAtUtc == null);
+        builder.RestrictToUser(z => z.DeclaredByUserId);
         builder.RestrictToPfa(z => z.PfaRegistrationId);
         builder.RestrictToDocument(z => z.DocumentId);
         builder.HasOne<LedgerEntry>().WithMany().HasForeignKey(z => z.LedgerEntryId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+internal sealed class CashRegisterMonthConfiguration : IEntityTypeConfiguration<CashRegisterMonth>
+{
+    public void Configure(EntityTypeBuilder<CashRegisterMonth> builder)
+    {
+        builder.ToTable("cash_register_months");
+        builder.HasKey(m => m.Id);
+        builder.Property(m => m.Period).HasMaxLength(AccountingMapping.PeriodLength).IsRequired();
+        builder.Property(m => m.Cash).AsMoney();
+        builder.HasIndex(m => new { m.PfaRegistrationId, m.Period }).IsUnique();
+        builder.RestrictToPfa(m => m.PfaRegistrationId);
+    }
+}
+
+internal sealed class CashRegisterMonthDocumentConfiguration : IEntityTypeConfiguration<CashRegisterMonthDocument>
+{
+    public void Configure(EntityTypeBuilder<CashRegisterMonthDocument> builder)
+    {
+        builder.ToTable("cash_register_month_documents");
+        builder.HasKey(d => d.Id);
+        builder.HasIndex(d => d.CashRegisterMonthId);
+        builder.HasOne<CashRegisterMonth>().WithMany().HasForeignKey(d => d.CashRegisterMonthId).OnDelete(DeleteBehavior.Restrict);
+        builder.RestrictToDocument(d => d.DocumentId);
     }
 }
 

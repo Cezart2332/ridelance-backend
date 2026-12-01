@@ -8,7 +8,7 @@
 
 Exemplul Uber august: 41.737 lei curse + 845 lei alte servicii = 42.582 lei venit; comision 9.973,50 lei; total net din raport 32.608,50 lei. Testul de ledger verifică brutul și comisionul după potrivirea unui virament de aceeași valoare, fără dubluri la reimport.
 
-Numerarul Bolt este înregistrat prin rapoarte Z/FiscalLink; raportul platformei îl verifică, fără a-l adăuga încă o dată. „Sincronizează și reconciliază” rulează importul existent și afișează observațiile: documente lipsă, diferențe, calculul brut/numerar/comision și alte valori extrase. Nu produce venituri și comisioane dintr-o diferență neexplicată.
+Numerarul Bolt este înregistrat prin rapoarte Z; raportul platformei îl verifică, fără a-l adăuga încă o dată. „Sincronizează și reconciliază” rulează importul existent și afișează observațiile: documente lipsă, diferențe, calculul brut/numerar/comision și alte valori extrase. Nu produce venituri și comisioane dintr-o diferență neexplicată.
 
 Bolt explică faptul că suma pentru impozitul de 2% este restituită operatorului pentru plata către ANAF: https://bolt.eu/en-ro/support/articles/10946560992402/. Termenii de plată permit alte ajustări și plăți anterioare: https://bolt.eu/ro-ro/legal/rides/tnc-serviceprovider-airwallex/. Reconcilierea lunii august cu rambursări și solduri necesită decontul detaliat și viramentele efective. În această versiune aceste componente sunt semnalate, nu aplicate automat cu un semn presupus. O taxă restituită de platformă nu reprezintă dovada achitării ei la ANAF.
 

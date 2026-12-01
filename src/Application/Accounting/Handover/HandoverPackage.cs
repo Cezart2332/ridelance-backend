@@ -221,6 +221,10 @@ internal sealed class RunHandoverPackageCommandHandler(
             .Where(z => z.PfaRegistrationId == pfaId && z.Date.Year == year && z.DocumentId != null)
             .Select(z => new { z.DocumentId, z.ZNumber })
             .ToListAsync(cancellationToken);
+        List<Guid> fiscalMemory = await db.CashRegisterMonthDocuments.AsNoTracking()
+            .Where(d => db.CashRegisterMonths.Any(m => m.Id == d.CashRegisterMonthId && m.PfaRegistrationId == pfaId && m.Period.StartsWith(prefix)))
+            .Select(d => d.DocumentId)
+            .ToListAsync(cancellationToken);
         Guid? evidence = await db.CashRegisterStates.AsNoTracking()
             .Where(c => c.PfaRegistrationId == pfaId)
             .Select(c => c.EvidenceDocumentId)
@@ -240,6 +244,11 @@ internal sealed class RunHandoverPackageCommandHandler(
         foreach (var report in zReports)
         {
             added += await AddStoredAsync(zip, "03_Documente/Rapoarte_Z", report.DocumentId, cancellationToken);
+        }
+
+        foreach (Guid document in fiscalMemory)
+        {
+            added += await AddStoredAsync(zip, "03_Documente/Rapoarte_MF", document, cancellationToken);
         }
 
         added += await AddStoredAsync(zip, "03_Documente/Casa_de_marcat", evidence, cancellationToken);
