@@ -1,4 +1,5 @@
 using Application.Cars;
+using ArchitectureTests.Dossiers;
 using Infrastructure.Services;
 using OpenCvSharp;
 using Shouldly;
@@ -11,7 +12,7 @@ namespace UnitTests.Cars;
 /// </summary>
 public sealed class CarPhotoEncoderTests
 {
-    [Fact]
+    [OpenCvFact]
     public void LargePhotoIsShrunkToJpeg()
     {
         using var big = new Mat(new Size(5712, 4284), MatType.CV_8UC3, new Scalar(40, 120, 200));
@@ -26,7 +27,7 @@ public sealed class CarPhotoEncoderTests
         decoded.Height.ShouldBe(1536);
     }
 
-    [Fact]
+    [OpenCvFact]
     public void SmallPhotoKeepsItsSize()
     {
         using var small = new Mat(new Size(800, 600), MatType.CV_8UC3, new Scalar(10, 10, 10));
@@ -37,7 +38,7 @@ public sealed class CarPhotoEncoderTests
         decoded.Height.ShouldBe(600);
     }
 
-    [Fact]
+    [OpenCvFact]
     public void GarbageIsNotAPhoto()
     {
         CarPhotoEncoder.TryReencode([1, 2, 3, 4]).ShouldBeNull();

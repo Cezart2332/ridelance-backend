@@ -74,17 +74,33 @@ jobs:
         # să se vadă că mediul are o problemă.
         continue-on-error: true
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends \
-            libjpeg-turbo8 libpng16-16t64 libtiff6 libopenjp2-7
-          sudo ln -sf /usr/lib/x86_64-linux-gnu/libtiff.so.6 /usr/lib/x86_64-linux-gnu/libtiff.so.5
+          # Serverele de pachete mai cad câteva minute (apt iese cu 100): fiecare parte se reia.
+          retry() {
+            for attempt in 1 2 3; do
+              "$@" && return 0
+              echo "::warning::$1: încercarea $attempt a picat."
+              sleep $((attempt * 15))
+            done
+            return 1
+          }
+          APT="apt-get -o Acquire::Retries=5 -o Acquire::http::Timeout=30"
+          host_libs() {
+            sudo $APT update -qq &&
+              sudo $APT install -y --no-install-recommends \
+                libjpeg-turbo8 libpng16-16t64 libtiff6 libopenjp2-7
+          }
+          openexr_libs() {
+            docker run --rm -v /tmp/openexr:/out ubuntu:22.04 bash -c "\
+              $APT update -qq && $APT install -y --no-install-recommends libopenexr25 && \
+              cp -a /usr/lib/x86_64-linux-gnu/libIlm*.so.25* \
+                    /usr/lib/x86_64-linux-gnu/libIex*.so.25* \
+                    /usr/lib/x86_64-linux-gnu/libImath*.so.25* \
+                    /usr/lib/x86_64-linux-gnu/libHalf*.so.25* /out/"
+          }
           mkdir -p /tmp/openexr
-          docker run --rm -v /tmp/openexr:/out ubuntu:22.04 bash -c "\
-            apt-get update -qq && apt-get install -y --no-install-recommends libopenexr25 && \
-            cp -a /usr/lib/x86_64-linux-gnu/libIlm*.so.25* \
-                  /usr/lib/x86_64-linux-gnu/libIex*.so.25* \
-                  /usr/lib/x86_64-linux-gnu/libImath*.so.25* \
-                  /usr/lib/x86_64-linux-gnu/libHalf*.so.25* /out/"
+          retry host_libs
+          retry openexr_libs
+          sudo ln -sf /usr/lib/x86_64-linux-gnu/libtiff.so.6 /usr/lib/x86_64-linux-gnu/libtiff.so.5
           sudo cp -a /tmp/openexr/. /usr/lib/x86_64-linux-gnu/
           sudo ldconfig
 
