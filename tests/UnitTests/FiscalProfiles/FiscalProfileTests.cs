@@ -370,11 +370,12 @@ public sealed class FiscalProfileTests
         FiscalEstimateRun latest = await db.FiscalEstimateRuns.OrderByDescending(r => r.CreatedAtUtc).ThenByDescending(r => r.ProfileRevision).FirstAsync(r => !r.Stale);
         latest.ProfileRevision.ShouldBe(revisionBefore + 1);
 
-        EstimatedTaxesResponse staff = (await new GetEstimatedTaxesQueryHandler(db, Service(db, admin.Id))
+        // Staff-ul nu vede estimarea din API, ci datele contabile (aici, niciuna).
+        EstimatedTaxesResponse staff = (await new GetEstimatedTaxesQueryHandler(db, Service(db, admin.Id), new TaxYearParametersProvider())
             .Handle(new GetEstimatedTaxesQuery(FiscalProfileScope.Admin, pfa.Id, 2026), default)).Value;
         staff.RuleVersion.ShouldBe("2026.1");
-        staff.Components!.Single(c => c.Component == TaxComponents.Cass).Breakdown.ShouldNotBeNull();
-        staff.Runs!.Count.ShouldBe(2);
+        staff.Status.ShouldBe(TaxStatuses.InsufficientData);
+        staff.Runs.ShouldBeNull();
     }
 
     // ── Infrastructură de test ───────────────────────────────────────────────

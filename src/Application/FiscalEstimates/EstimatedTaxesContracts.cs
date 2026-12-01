@@ -30,6 +30,9 @@ public sealed record EstimatedProjectionResponse(
     string? UncoveredPeriod,
     decimal UncoveredWeeks);
 
+/// <summary>Cifrele contabile de până azi, din fișa contabilă: fără API și fără proiecție.</summary>
+public sealed record AccountingFiguresResponse(decimal? GrossIncome, decimal Expenses, decimal? NetIncome);
+
 /// <summary>
 /// Plafoanele anului față de cifrele PFA-ului: încasările de până acum față de plafonul de scutire
 /// TVA, netul anual estimat față de plafoanele CAS (12 și 24 de salarii minime).
@@ -70,4 +73,5 @@ public sealed record EstimatedTaxesResponse(
     string? RuleVersion = null,
     Guid? FinancialSnapshotId = null,
     IReadOnlyList<EstimatedTaxesRunSummary>? Runs = null,
-    EstimatedThresholdsResponse? Thresholds = null);
+    EstimatedThresholdsResponse? Thresholds = null,
+    AccountingFiguresResponse? Accounting = null);

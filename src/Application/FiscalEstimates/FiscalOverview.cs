@@ -2,8 +2,8 @@ using System.Text.Json;
 using Application.Abstractions.Authentication;
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
+using Application.Accounting.Figures;
 using Application.FiscalProfiles;
-using Domain.FiscalEstimates;
 using Domain.FiscalProfiles;
 using Domain.Users;
 using Microsoft.EntityFrameworkCore;
@@ -12,9 +12,9 @@ using SharedKernel;
 namespace Application.FiscalEstimates;
 
 /// <summary>
-/// Un rând din „Clienți PFA”, coloanele fiscale ale anului: profilul, veniturile până la data
-/// ultimei rulări și taxele estimate din ea. <c>null</c> = încă necalculat (profil necompletat sau
-/// rulare lipsă), niciodată 0 inventat.
+/// Un rând din „Clienți PFA”, coloanele fiscale ale anului: profilul, cifrele contabile de până azi
+/// (<see cref="AccountingFigures"/>) și taxele pe ele, fără proiecție și fără date din API. <c>null</c> =
+/// fără date contabile (documente, registre) sau profil necompletat, niciodată 0 inventat.
 /// </summary>
 public sealed record FiscalOverviewRow(
     Guid PfaId,
@@ -64,37 +64,30 @@ internal sealed class ListFiscalOverviewQueryHandler(IApplicationDbContext conte
             .Select(p => new { p.PfaRegistrationId, p.Status, p.AnswersJson })
             .ToListAsync(cancellationToken);
 
-        // Ultima rulare a fiecărui PFA pe anul cerut.
-        List<FiscalEstimateRun> runs = await context.FiscalEstimateRuns.AsNoTracking()
-            .Include(r => r.Calculations)
-            .Where(r => r.TaxYear == query.Year && portfolio.Contains(r.PfaRegistrationId) &&
-                        r.CreatedAtUtc == context.FiscalEstimateRuns
-                            .Where(other => other.PfaRegistrationId == r.PfaRegistrationId && other.TaxYear == query.Year)
-                            .Max(other => other.CreatedAtUtc))
-            .ToListAsync(cancellationToken);
-        var latest = runs
-            .GroupBy(r => r.PfaRegistrationId)
-            .ToDictionary(g => g.Key, g => g.First());
+        var profileOf = profiles.ToDictionary(p => p.PfaRegistrationId);
+        Dictionary<Guid, AccountingYearFigures> figures = await AccountingFigures.LoadAsync(context, portfolio, query.Year, cancellationToken);
+        TaxYearParameters? yearParameters = parameters.For(query.Year);
+        var today = DateOnly.FromDateTime(FiscalProfileService.ToRomania(DateTime.UtcNow));
 
         var rows = new List<FiscalOverviewRow>();
-        foreach (var profile in profiles)
+        foreach (Guid pfaId in portfolio)
         {
-            latest.TryGetValue(profile.PfaRegistrationId, out FiscalEstimateRun? run);
-            rows.Add(Row(profile.PfaRegistrationId, profile.Status, profile.AnswersJson, run));
+            var profile = profileOf.GetValueOrDefault(pfaId);
+            AccountingYearFigures year = figures[pfaId];
+            if (profile is not null || year.GrossIncome is not null)
+            {
+                rows.Add(Row(pfaId, profile?.Status ?? PfaTaxProfileStatus.NotStarted, profile?.AnswersJson ?? "{}", year, today, yearParameters));
+            }
         }
 
-        foreach (FiscalEstimateRun run in latest.Values.Where(r => profiles.TrueForAll(p => p.PfaRegistrationId != r.PfaRegistrationId)))
-        {
-            rows.Add(Row(run.PfaRegistrationId, PfaTaxProfileStatus.NotStarted, "{}", run));
-        }
-
-        FiscalThresholds? thresholds = parameters.For(query.Year) is { } year
-            ? new FiscalThresholds(year.CasThreshold12, year.CasThreshold24, year.CassMinThreshold, year.CassMaxBase, VatThresholds.Art310)
+        FiscalThresholds? thresholds = yearParameters is { } limits
+            ? new FiscalThresholds(limits.CasThreshold12, limits.CasThreshold24, limits.CassMinThreshold, limits.CassMaxBase, VatThresholds.Art310)
             : null;
         return new FiscalOverviewDto(query.Year, thresholds, rows);
     }
 
-    private static FiscalOverviewRow Row(Guid pfaId, PfaTaxProfileStatus status, string answersJson, FiscalEstimateRun? run)
+    private static FiscalOverviewRow Row(
+        Guid pfaId, PfaTaxProfileStatus status, string answersJson, AccountingYearFigures year, DateOnly today, TaxYearParameters? parameters)
     {
         string profileStatus = status switch
         {
@@ -103,52 +96,41 @@ internal sealed class ListFiscalOverviewQueryHandler(IApplicationDbContext conte
             _ => "NOT_STARTED",
         };
         string? label = status == PfaTaxProfileStatus.Completed ? FiscalProfileLabels.Of(answersJson) : null;
-        if (run is null)
+        if (year.GrossIncome is not { } gross || year.NetIncome is not { } net)
         {
             return new FiscalOverviewRow(pfaId, profileStatus, label, null, false, null, null, null, null, null, null, null);
         }
 
-        FinancialSnapshot? snapshot = ReadSnapshot(run.SnapshotJson);
-        decimal? gross = snapshot?.GrossIncomeYtd;
-        decimal? expenses = snapshot?.DeductibleExpensesYtd;
-        decimal? cas = Amount(run, TaxComponents.Cas);
-        decimal? cass = Amount(run, TaxComponents.Cass);
-        decimal? tax = Amount(run, TaxComponents.IncomeTax);
+        // Taxele depind de situația PFA-ului: fără profil confirmat rămân necalculate.
+        TaxResult? taxes = status == PfaTaxProfileStatus.Completed
+            ? AccountingFigures.Taxes(net, ProfileFlagsMapper.Map(FiscalProfileLabels.Answers(answersJson), false), 0, parameters)
+            : null;
+        decimal? cas = Amount(taxes, TaxComponents.Cas);
+        decimal? cass = Amount(taxes, TaxComponents.Cass);
+        decimal? tax = Amount(taxes, TaxComponents.IncomeTax);
         decimal? total = cas is null && cass is null && tax is null ? null : (cas ?? 0) + (cass ?? 0) + (tax ?? 0);
-        return new FiscalOverviewRow(
-            pfaId, profileStatus, label, run.AsOf, run.Stale,
-            gross, expenses, gross is null ? null : Math.Max(0, gross.Value - (expenses ?? 0)),
-            cas, cass, tax, total);
+        return new FiscalOverviewRow(pfaId, profileStatus, label, today, false, gross, year.Expenses, net, cas, cass, tax, total);
     }
 
-    private static decimal? Amount(FiscalEstimateRun run, string component) =>
-        run.Calculations.FirstOrDefault(c => c.Component == component)?.Amount;
-
-    private static FinancialSnapshot? ReadSnapshot(string json)
-    {
-        try
-        {
-            return JsonSerializer.Deserialize<FinancialSnapshot>(json, FiscalProfileService.Json);
-        }
-        catch (JsonException)
-        {
-            return null;
-        }
-    }
+    private static decimal? Amount(TaxResult? taxes, string component) =>
+        taxes?.Components.FirstOrDefault(c => c.Component == component && c.Status == TaxStatuses.Estimated)?.Amount;
 }
 
 /// <summary>Eticheta scurtă a profilului fiscal: situația PFA-ului („Pensionar · Angajat”, „Standard”).</summary>
 public static class FiscalProfileLabels
 {
-    public static string Of(string answersJson)
+    public static string Of(string answersJson) => FiscalProfileSchema.Label(Answers(answersJson));
+
+    /// <summary>Răspunsurile profilului; unele necitibile înseamnă situația standard.</summary>
+    internal static FiscalProfileAnswers Answers(string answersJson)
     {
         try
         {
-            return FiscalProfileSchema.Label(FiscalProfileService.Deserialize(answersJson));
+            return FiscalProfileService.Deserialize(answersJson);
         }
         catch (JsonException)
         {
-            return "Standard";
+            return FiscalProfileService.Deserialize("{}");
         }
     }
 }

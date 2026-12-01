@@ -314,10 +314,7 @@ internal static class MonthReconciliation
             : new ReconciliationControlDto(ReconciliationControl.CashRegister, true, true, $"{zDays.Count} rapoarte Z.");
     }
 
-    /// <summary>
-    /// Venitul cash al lunii, din orice sursă: încasări cash în ledger, numerarul din rapoartele platformelor
-    /// și evidența lunară (cursele cash din integrare).
-    /// </summary>
+    /// <summary>Venitul cash al lunii, din date contabile: încasări cash în ledger sau numerarul din rapoartele platformelor.</summary>
     private static async Task<decimal> CashIncomeAsync(
         IApplicationDbContext db, Guid pfaId, DateOnly start, List<LedgerEntry> entries, CancellationToken cancellationToken)
     {
@@ -328,10 +325,7 @@ internal static class MonthReconciliation
                         e.PlatformDocument.DeletedAtUtc == null && e.PlatformDocument.DocumentType == PlatformDocumentType.PlatformReport)
             .Select(e => e.CashAmount)
             .ToListAsync(cancellationToken)).Sum(amount => amount ?? 0);
-        decimal monthly = await db.PfaMonthlyIncomes.AsNoTracking()
-            .Where(i => i.PfaRegistrationId == pfaId && i.Year == start.Year && i.Month == start.Month)
-            .SumAsync(i => i.VenitCash, cancellationToken);
-        return Math.Max(ledger, Math.Max(reports, monthly));
+        return Math.Max(ledger, reports);
     }
 
     /// <summary>Raportul fiscal și factura de comision ale platformei, încărcate și confirmate.</summary>

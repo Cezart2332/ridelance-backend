@@ -102,11 +102,27 @@ public sealed class PeriodsAndHandoverTests : IDisposable
         (await _db.PfaAccountingPeriods.AnyAsync()).ShouldBeFalse();
     }
 
-    /// <summary>QA 13: venit cash (1.312,43 lei din evidența lunară) fără casă de marcat și fără Z → reconcilierea cere Z-urile.</summary>
+    /// <summary>QA 13: venit cash (1.312,43 lei din raportul platformei) fără casă de marcat și fără Z → reconcilierea cere Z-urile.</summary>
     [Fact]
     public async Task QA13_CashIncomeWithoutZReportsBlocksTheMonth()
     {
+        // Numerarul văzut doar în API nu e dată contabilă: nu cere nimic lunii.
         _db.PfaMonthlyIncomes.Add(new Domain.PfaRegistrations.PfaMonthlyIncome { Id = Guid.NewGuid(), PfaRegistrationId = _pfa, Year = 2026, Month = 8, VenitCash = 1312.43m });
+        await _db.SaveChangesAsync();
+        Control(await Reconciliation("2026-08"), ReconciliationControl.CashRegister).Passed.ShouldBeTrue();
+
+        var report = new PlatformDocument
+        {
+            Id = Guid.NewGuid(),
+            PfaRegistrationId = _pfa,
+            Period = "2026-08",
+            Platform = Platform.Bolt,
+            DocumentType = PlatformDocumentType.PlatformReport,
+            FileHash = Guid.NewGuid().ToString("N"),
+            Status = PlatformDocumentStatus.Confirmed,
+        };
+        _db.PlatformDocuments.Add(report);
+        _db.DocumentExtractions.Add(new DocumentExtraction { Id = Guid.NewGuid(), PlatformDocumentId = report.Id, Version = 1, IsCurrent = true, Amount = 5000m, CashAmount = 1312.43m });
         await _db.SaveChangesAsync();
 
         ReconciliationControlDto cash = Control(await Reconciliation("2026-08"), ReconciliationControl.CashRegister);

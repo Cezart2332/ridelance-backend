@@ -78,13 +78,7 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
             .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses, m.PlatformIncome) : m)
             .ToList();
 
-        decimal recordedPayments = await context.TaxObligations
-            .AsNoTracking()
-            .Where(o => o.PfaRegistrationId == pfa.Id
-                && o.PeriodYear == year
-                && o.Status == TaxObligationStatus.Platita
-                && AnnualTaxTypes.Contains(o.Type))
-            .SumAsync(o => o.AmountDue, cancellationToken);
+        decimal recordedPayments = await AnnualTaxPaymentsAsync(context, pfa.Id, year, cancellationToken);
 
         decimal recordedVat = await context.TaxObligations
             .AsNoTracking()
@@ -143,6 +137,16 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
 
         return new FinancialSnapshot(Guid.NewGuid(), effectiveAsOf, year, requiredFrom, coveredFrom, months, recordedPayments, vatRate, recordedVat);
     }
+
+    /// <summary>CAS, CASS și impozitul anului, plătite și înregistrate de contabil.</summary>
+    internal static Task<decimal> AnnualTaxPaymentsAsync(IApplicationDbContext context, Guid pfaId, int year, CancellationToken cancellationToken) =>
+        context.TaxObligations
+            .AsNoTracking()
+            .Where(o => o.PfaRegistrationId == pfaId
+                && o.PeriodYear == year
+                && o.Status == TaxObligationStatus.Platita
+                && AnnualTaxTypes.Contains(o.Type))
+            .SumAsync(o => o.AmountDue, cancellationToken);
 
     /// <summary>Ziua în care PFA-ul a intrat în RIDElance (după ora României); <c>null</c> = necunoscută.</summary>
     internal static DateOnly? AccessOn(PfaRegistration pfa, PfaTaxProfile profile)

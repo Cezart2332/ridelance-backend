@@ -78,7 +78,7 @@ internal static class RegisterData
 
     public static string Date(DateOnly value) => value.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
 
-    private static RegisterEntry Convert(LedgerEntry entry, List<ExchangeRate> rates)
+    internal static RegisterEntry Convert(LedgerEntry entry, List<ExchangeRate> rates)
     {
         if (entry.Currency == "RON")
         {

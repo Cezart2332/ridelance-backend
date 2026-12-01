@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Application.Accounting.Figures;
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
 using Application.FiscalProfiles;
@@ -374,7 +375,7 @@ internal static class EstimatedTaxesMapping
         var profile = await context.PfaTaxProfiles
             .AsNoTracking()
             .Where(p => p.PfaRegistrationId == pfaId && p.TaxYear == year)
-            .Select(p => new { p.Status, p.ExistingReserve })
+            .Select(p => new { p.Status, p.ExistingReserve, p.AnswersJson, p.Revision })
             .SingleOrDefaultAsync(cancellationToken);
 
         PfaTaxProfileStatus status = profile?.Status ?? PfaTaxProfileStatus.NotStarted;
@@ -383,18 +384,20 @@ internal static class EstimatedTaxesMapping
             return new EstimatedTaxesResponse(year, true, FiscalProfileService.StatusCode(status));
         }
 
+        // Contabilul și adminul lucrează pe date contabile; rulările de mai jos sunt estimarea clientului.
+        if (staff)
+        {
+            return await BuildAccountingAsync(context, pfaId, year, profile!.AnswersJson, profile.Revision, parameters?.For(year), cancellationToken);
+        }
+
         List<FiscalEstimateRun> runs = await context.FiscalEstimateRuns
             .AsNoTracking()
             .Include(r => r.Calculations)
             .Where(r => r.PfaRegistrationId == pfaId && r.TaxYear == year)
             .OrderByDescending(r => r.CreatedAtUtc)
             .ThenBy(r => r.Stale)
-            .Take(staff ? 10 : 1)
+            .Take(1)
             .ToListAsync(cancellationToken);
-
-        List<EstimatedTaxesRunSummary>? history = staff
-            ? runs.Select(r => new EstimatedTaxesRunSummary(r.Id, r.CreatedAtUtc, r.Status, r.Stale, r.ProfileRevision, r.RuleVersion, r.AsOf)).ToList()
-            : null;
 
         FiscalEstimateRun? latest = runs.FirstOrDefault();
 
@@ -411,8 +414,7 @@ internal static class EstimatedTaxesMapping
                 new EstimatedReserveResponse(TaxStatuses.Calculating, null, null, null, [], null, profile!.ExistingReserve, profile.ExistingReserve is null, 0),
                 Order.Select(c => new EstimatedTaxComponentResponse(c, TaxStatuses.Calculating, null, null, [], null)).ToList(),
                 [],
-                null,
-                Runs: history);
+                null);
         }
 
         FiscalCalculation? reserveRow = latest.Calculations.FirstOrDefault(c => c.Component == TaxComponents.Reserve);
@@ -436,7 +438,7 @@ internal static class EstimatedTaxesMapping
                     row.Amount,
                     row.ReasonCode,
                     JsonSerializer.Deserialize<List<string>>(row.MissingInputsJson, FiscalProfileService.Json) ?? [],
-                    staff ? JsonSerializer.Deserialize<Dictionary<string, object?>>(row.BreakdownJson, FiscalProfileService.Json) : null);
+                    null);
             })
             .ToList();
 
@@ -472,11 +474,80 @@ internal static class EstimatedTaxesMapping
                     projection.WeeksRemaining,
                     projection.UncoveredPeriod,
                     projection.UncoveredWeeks),
-            staff ? latest.ProfileRevision : null,
-            staff ? latest.RuleVersion : null,
-            staff ? latest.FinancialSnapshotId : null,
-            history,
-            thresholds);
+            Thresholds: thresholds);
+    }
+
+    /// <summary>
+    /// Taxele din fișa contabilă: pe venitul și cheltuielile din documente și registre, la zi. Nimic din
+    /// API-ul platformelor și nicio proiecție până la sfârșitul anului.
+    /// </summary>
+    private static async Task<EstimatedTaxesResponse> BuildAccountingAsync(
+        IApplicationDbContext context,
+        Guid pfaId,
+        int year,
+        string answersJson,
+        int profileRevision,
+        TaxYearParameters? parameters,
+        CancellationToken cancellationToken)
+    {
+        AccountingYearFigures figures = await AccountingFigures.LoadAsync(context, pfaId, year, cancellationToken);
+        var today = DateOnly.FromDateTime(FiscalProfileService.ToRomania(DateTime.UtcNow));
+        var accounting = new AccountingFiguresResponse(figures.GrossIncome, figures.Expenses, figures.NetIncome);
+        var thresholds = new EstimatedThresholdsResponse(
+            figures.GrossIncome ?? 0, figures.NetIncome, VatThresholds.Art310, parameters?.CasThreshold12, parameters?.CasThreshold24);
+        string[] three = [TaxComponents.Cas, TaxComponents.Cass, TaxComponents.IncomeTax];
+
+        if (figures.NetIncome is not { } net)
+        {
+            string[] missing = ["rapoartele platformelor sau încasările din registre"];
+            return new EstimatedTaxesResponse(
+                year,
+                false,
+                "COMPLETED",
+                today,
+                TaxStatuses.InsufficientData,
+                false,
+                new EstimatedReserveResponse(TaxStatuses.InsufficientData, null, null, null, three, TaxReasons.NoAccountingData, null, true, 0),
+                [.. three.Select(c => new EstimatedTaxComponentResponse(c, TaxStatuses.InsufficientData, null, TaxReasons.NoAccountingData, missing, null))],
+                [],
+                ProfileRevision: profileRevision,
+                RuleVersion: parameters?.RuleVersion,
+                Thresholds: thresholds,
+                Accounting: accounting);
+        }
+
+        bool pendingCorrection = await context.PfaDataCorrectionRequests
+            .AnyAsync(c => c.PfaRegistrationId == pfaId && c.State == DataCorrectionState.Open, cancellationToken);
+        decimal paid = await FinancialSnapshotProvider.AnnualTaxPaymentsAsync(context, pfaId, year, cancellationToken);
+        TaxResult result = AccountingFigures.Taxes(
+            net, ProfileFlagsMapper.Map(FiscalProfileLabels.Answers(answersJson), pendingCorrection), paid, parameters);
+        ComponentResult[] components = [.. three.Select(c => result.Components.Single(r => r.Component == c))];
+        ComponentResult[] known = [.. components.Where(c => c.Status == TaxStatuses.Estimated)];
+        decimal? annual = known.Length == 0 ? null : known.Sum(c => c.Amount ?? 0);
+
+        return new EstimatedTaxesResponse(
+            year,
+            false,
+            "COMPLETED",
+            today,
+            result.Reserve.Status,
+            false,
+            new EstimatedReserveResponse(
+                result.Reserve.Status,
+                annual is { } due ? Math.Max(0, due - paid) : null,
+                null,
+                annual,
+                result.Reserve.Missing,
+                result.Reserve.ReasonCode,
+                null,
+                true,
+                paid),
+            [.. components.Select(c => new EstimatedTaxComponentResponse(c.Component, c.Status, c.Amount, c.ReasonCode, c.MissingInputs, c.Breakdown))],
+            result.Warnings,
+            ProfileRevision: profileRevision,
+            RuleVersion: result.RuleVersion,
+            Thresholds: thresholds,
+            Accounting: accounting);
     }
 
     /// <summary>Încasările anului din snapshotul rulării, față de plafoanele TVA și CAS.</summary>

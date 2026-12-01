@@ -2,6 +2,7 @@ using System.Text.Json;
 using Application.Abstractions.Authentication;
 using Application.FiscalEstimates;
 using Application.FiscalProfiles;
+using Domain.Accounting;
 using Domain.FiscalEstimates;
 using Domain.FiscalProfiles;
 using Domain.PfaRegistrations;
@@ -15,7 +16,7 @@ using Xunit;
 
 namespace UnitTests.FiscalEstimates;
 
-/// <summary>Coloanele fiscale din „Clienți PFA”: ultima rulare a fiecărui PFA, cu profilul lui.</summary>
+/// <summary>Coloanele fiscale din „Clienți PFA”: date contabile, nu API-ul platformelor.</summary>
 public sealed class FiscalOverviewTests : IDisposable
 {
     private readonly ApplicationDbContext _db = new(
@@ -26,27 +27,134 @@ public sealed class FiscalOverviewTests : IDisposable
     public FiscalOverviewTests() => _db.Users.Add(_staff);
 
     [Fact]
-    public async Task Latest_run_gives_income_and_taxes_and_the_profile_label()
+    public async Task Figures_come_from_documents_and_registers_not_from_the_api()
     {
         var pfa = Guid.NewGuid();
-        AddProfile(pfa, PfaTaxProfileStatus.Completed, """{"pensioner":"yes","employment":"none"}""");
-        AddRun(pfa, new DateTime(2026, 9, 1, 8, 0, 0, DateTimeKind.Utc), income: 5_000, cas: 1);
-        AddRun(pfa, new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc), income: 10_000, cas: 0, stale: true);
+        AddProfile(pfa, PfaTaxProfileStatus.Completed, """{"pensioner":"no","student":"no","employedFullTime":"no"}""");
+        // Ce a citit API-ul Bolt și estimarea clientului: nu intră în fișa contabilă.
+        _db.PfaMonthlyIncomes.Add(new PfaMonthlyIncome { Id = Guid.NewGuid(), PfaRegistrationId = pfa, Year = 2026, Month = 9, VenitBolt = 99_999 });
+        AddRun(pfa, new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc), income: 10_000, cas: 0);
+        // Septembrie: raport Bolt 10.000 brut (din care 2.000 numerar, 100 rambursări) și factura de comision de 2.500.
+        AddDocument(pfa, "2026-09", PlatformDocumentType.PlatformReport, amount: 10_000, commission: 2_500, cash: 2_000, refunds: 100);
+        AddDocument(pfa, "2026-09", PlatformDocumentType.CommissionInvoice, commission: 2_500);
+        // Payout-ul decontat e același venit; Z-ul de 2.300 adaugă doar ce trece de numerarul din raport.
+        AddEntry(pfa, new DateOnly(2026, 10, 2), LedgerSource.Bolt, 5_400, platformDocument: Guid.NewGuid());
+        AddEntry(pfa, new DateOnly(2026, 9, 20), LedgerSource.CashZ, 2_300);
+        AddEntry(pfa, new DateOnly(2026, 9, 21), LedgerSource.Bank, 700);
+        AddEntry(pfa, new DateOnly(2026, 9, 22), LedgerSource.Bank, -1_000, deductible: 600);
         await _db.SaveChangesAsync();
 
         FiscalOverviewRow row = (await List()).Single();
 
-        row.ProfileStatus.ShouldBe("COMPLETED");
+        row.GrossIncome.ShouldBe(9_900 + 300 + 700);
+        row.Expenses.ShouldBe(2_500 + 600);
+        row.NetIncome.ShouldBe(7_800);
+        (row.Cas, row.Cass, row.IncomeTax, row.TotalTaxes).ShouldBe((0m, 2_430m, 702m, 3_132m));
+        row.Stale.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task Api_income_alone_leaves_the_row_empty()
+    {
+        var pfa = Guid.NewGuid();
+        AddProfile(pfa, PfaTaxProfileStatus.Completed, """{"pensioner":"yes","employment":"none"}""");
+        _db.PfaMonthlyIncomes.Add(new PfaMonthlyIncome { Id = Guid.NewGuid(), PfaRegistrationId = pfa, Year = 2026, Month = 9, VenitBolt = 3_514.72m });
+        AddRun(pfa, new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc), income: 10_000, cas: 0);
+        await _db.SaveChangesAsync();
+
+        FiscalOverviewRow row = (await List()).Single();
+
         row.ProfileLabel.ShouldBe("Pensionar");
-        row.Stale.ShouldBeTrue();
-        // Lunile până la data rulării (septembrie): 9 × 10.000 venit, 9 × 2.000 cheltuieli.
-        row.GrossIncome.ShouldBe(90_000);
-        row.Expenses.ShouldBe(18_000);
-        row.NetIncome.ShouldBe(72_000);
-        row.Cas.ShouldBe(0);
-        row.Cass.ShouldBe(7_200);
-        row.IncomeTax.ShouldBe(6_480);
-        row.TotalTaxes.ShouldBe(13_680);
+        row.GrossIncome.ShouldBeNull();
+        row.NetIncome.ShouldBeNull();
+        row.Cass.ShouldBeNull();
+        row.TotalTaxes.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task An_unconfirmed_document_does_not_count_and_a_prior_month_replaces_the_month()
+    {
+        var pfa = Guid.NewGuid();
+        AddProfile(pfa, PfaTaxProfileStatus.Completed, "{}");
+        AddDocument(pfa, "2026-09", PlatformDocumentType.PlatformReport, amount: 8_000, status: PlatformDocumentStatus.NeedsReview);
+        AddDocument(pfa, "2026-03", PlatformDocumentType.PlatformReport, amount: 5_000);
+        _db.PfaPriorPeriodMonths.Add(new PfaPriorPeriodMonth { Id = Guid.NewGuid(), PfaRegistrationId = pfa, Year = 2026, Month = 3, Income = 4_000, Expenses = 1_500 });
+        await _db.SaveChangesAsync();
+
+        FiscalOverviewRow row = (await List()).Single();
+
+        row.GrossIncome.ShouldBe(4_000m);
+        row.Expenses.ShouldBe(1_500m);
+        row.NetIncome.ShouldBe(2_500m);
+    }
+
+    [Fact]
+    public async Task A_platform_payout_is_not_added_to_its_report_but_counts_without_one()
+    {
+        var withReport = Guid.NewGuid();
+        AddProfile(withReport, PfaTaxProfileStatus.Draft, "{}");
+        AddDocument(withReport, "2026-09", PlatformDocumentType.PlatformReport, amount: 5_000);
+        AddEntry(withReport, new DateOnly(2026, 10, 3), LedgerSource.Bolt, 3_700);
+        var without = Guid.NewGuid();
+        AddProfile(without, PfaTaxProfileStatus.Draft, "{}");
+        AddEntry(without, new DateOnly(2026, 10, 3), LedgerSource.Bolt, 3_700);
+        await _db.SaveChangesAsync();
+
+        IReadOnlyList<FiscalOverviewRow> rows = await List();
+
+        rows.Single(r => r.PfaId == withReport).GrossIncome.ShouldBe(5_000m);
+        rows.Single(r => r.PfaId == without).GrossIncome.ShouldBe(3_700m);
+    }
+
+    [Fact]
+    public async Task Without_a_confirmed_profile_there_is_income_but_no_taxes()
+    {
+        var pfa = Guid.NewGuid();
+        AddProfile(pfa, PfaTaxProfileStatus.Draft, "{}");
+        AddDocument(pfa, "2026-09", PlatformDocumentType.PlatformReport, amount: 1_000);
+        await _db.SaveChangesAsync();
+
+        FiscalOverviewRow row = (await List()).Single();
+
+        row.GrossIncome.ShouldBe(1_000m);
+        row.TotalTaxes.ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task The_staff_card_shows_accounting_figures_without_projection()
+    {
+        var pfa = Guid.NewGuid();
+        AddProfile(pfa, PfaTaxProfileStatus.Completed, "{}");
+        AddRun(pfa, new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc), income: 10_000, cas: 0);
+        AddDocument(pfa, "2026-09", PlatformDocumentType.PlatformReport, amount: 3_514.72m);
+        AddDocument(pfa, "2026-09", PlatformDocumentType.CommissionInvoice, commission: 878.68m);
+        await _db.SaveChangesAsync();
+
+        EstimatedTaxesResponse card = await EstimatedTaxesMapping.BuildAsync(_db, pfa, 2026, staff: true, CancellationToken.None, new TaxYearParametersProvider());
+
+        card.Accounting.ShouldBe(new AccountingFiguresResponse(3_514.72m, 878.68m, 2_636.04m));
+        card.Projection.ShouldBeNull();
+        card.Runs.ShouldBeNull();
+        card.Components!.Select(c => c.Component).ShouldBe([TaxComponents.Cas, TaxComponents.Cass, TaxComponents.IncomeTax]);
+        card.Components!.Select(c => c.Amount).ShouldBe([0m, 2_430m, 237m]);
+        card.Reserve!.Total.ShouldBe(2_667m);
+        card.Reserve.Weekly.ShouldBeNull();
+        card.Thresholds!.IncomeYtd.ShouldBe(3_514.72m);
+    }
+
+    [Fact]
+    public async Task The_staff_card_without_documents_says_so()
+    {
+        var pfa = Guid.NewGuid();
+        AddProfile(pfa, PfaTaxProfileStatus.Completed, "{}");
+        AddRun(pfa, new DateTime(2026, 10, 1, 8, 0, 0, DateTimeKind.Utc), income: 10_000, cas: 0);
+        await _db.SaveChangesAsync();
+
+        EstimatedTaxesResponse card = await EstimatedTaxesMapping.BuildAsync(_db, pfa, 2026, staff: true, CancellationToken.None, new TaxYearParametersProvider());
+
+        card.Status.ShouldBe(TaxStatuses.InsufficientData);
+        card.Reserve!.Total.ShouldBeNull();
+        card.Components!.ShouldAllBe(c => c.Amount == null && c.ReasonCode == TaxReasons.NoAccountingData);
     }
 
     [Fact]
@@ -85,7 +193,7 @@ public sealed class FiscalOverviewTests : IDisposable
     public void Dispose() => _db.Dispose();
 
     [Fact]
-    public async Task Accountant_sees_only_assigned_clients_including_runs_without_profiles()
+    public async Task Accountant_sees_only_assigned_clients()
     {
         _staff.Role = UserRole.Contabil;
         var assigned = Guid.NewGuid();
@@ -137,6 +245,54 @@ public sealed class FiscalOverviewTests : IDisposable
     {
         public Guid UserId => id;
     }
+
+    private void AddDocument(
+        Guid pfa, string period, PlatformDocumentType type, decimal? amount = null, decimal? commission = null, decimal? cash = null,
+        decimal refunds = 0, PlatformDocumentStatus status = PlatformDocumentStatus.Confirmed)
+    {
+        var document = new PlatformDocument
+        {
+            Id = Guid.NewGuid(),
+            PfaRegistrationId = pfa,
+            Period = period,
+            Platform = Platform.Bolt,
+            DocumentType = type,
+            FileHash = Guid.NewGuid().ToString("N"),
+            Status = status,
+        };
+        _db.PlatformDocuments.Add(document);
+        _db.DocumentExtractions.Add(new DocumentExtraction
+        {
+            Id = Guid.NewGuid(),
+            PlatformDocumentId = document.Id,
+            Version = 1,
+            IsCurrent = true,
+            Currency = "RON",
+            Amount = amount,
+            CommissionAmount = commission,
+            CashAmount = cash ?? (amount is null ? null : 0),
+            OtherAmountsJson = refunds == 0 ? "[]" : JsonSerializer.Serialize(new[] { new { label = "Rambursări clienți", amount = refunds } }),
+        });
+    }
+
+    private void AddEntry(Guid pfa, DateOnly date, LedgerSource source, decimal amount, decimal? deductible = null, Guid? platformDocument = null) =>
+        _db.LedgerEntries.Add(new LedgerEntry
+        {
+            Id = Guid.NewGuid(),
+            PfaRegistrationId = pfa,
+            Date = date,
+            AccountingPeriod = date.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture),
+            Source = source,
+            Amount = amount,
+            DeductibleAmount = deductible,
+            PlatformDocumentId = platformDocument,
+            SettlementGroupId = platformDocument is null ? null : Guid.NewGuid(),
+            BankTransactionId = platformDocument is null ? null : Guid.NewGuid(),
+            TransactionType = amount > 0 ? LedgerTransactionType.Income : LedgerTransactionType.Expense,
+            PaymentMethod = source == LedgerSource.CashZ ? PaymentMethod.Cash : PaymentMethod.Bank,
+            Description = "x",
+            DocumentLabel = "x",
+        });
 
     private void AddRun(Guid pfa, DateTime createdAt, decimal income, decimal cas, bool stale = false)
     {

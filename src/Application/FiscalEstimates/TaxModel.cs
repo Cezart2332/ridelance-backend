@@ -42,6 +42,7 @@ public static class TaxStatuses
 public static class TaxReasons
 {
     public const string CoverageGap = "COVERAGE_GAP";
+    public const string NoAccountingData = "NO_ACCOUNTING_DATA";
     public const string ShortHistory = "SHORT_HISTORY";
     public const string DataCorrectionPending = "DATA_CORRECTION_PENDING";
     public const string CarriedLosses = "CARRIED_LOSSES";

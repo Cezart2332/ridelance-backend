@@ -1,5 +1,6 @@
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
+using Application.Accounting.Figures;
 using Application.FiscalProfiles;
 using Domain.Expenses;
 using Domain.FiscalEstimates;
@@ -107,10 +108,7 @@ internal static class PriorPeriod
             .Where(m => m.PfaRegistrationId == pfa.Id && m.Year == year)
             .ToDictionaryAsync(m => m.Month, cancellationToken);
 
-        List<PfaMonthlyIncome> incomes = await context.PfaMonthlyIncomes
-            .AsNoTracking()
-            .Where(i => i.PfaRegistrationId == pfa.Id && i.Year == year && editable.Contains(i.Month))
-            .ToListAsync(cancellationToken);
+        AccountingYearFigures recorded = await AccountingFigures.LoadRecordedAsync(context, pfa.Id, year, cancellationToken);
 
         var expenses = await context.DeductibleExpenses
             .AsNoTracking()
@@ -127,7 +125,7 @@ internal static class PriorPeriod
                     month,
                     entry?.Income,
                     entry?.Expenses,
-                    incomes.Where(i => i.Month == month).Sum(i => i.ComputeVenitTotal()),
+                    recorded.Months.FirstOrDefault(m => m.Month == month)?.Income ?? 0,
                     expenses.Where(e => e.Month == month).Sum(e => e.Amount),
                     joinedOn is DateOnly j && j.Year == year && j.Month == month,
                     entry?.UpdatedAtUtc);
