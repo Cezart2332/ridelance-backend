@@ -286,7 +286,7 @@ public sealed class TaxEngine2026Tests
     [Fact]
     public void TVA_intracomunitar_e_21_la_suta_din_comisionul_de_25_la_suta()
     {
-        var projection = new IncomeProjection(20_000, null, [], 20_000, 1000, 8, 10, PlatformAnnualEstimated: 20_000);
+        var projection = new IncomeProjection(20_000, null, [], 20_000, 1000, 8, 10, CommissionAnnualEstimated: 5_000);
         TaxResult r = Engine.Calculate(new TaxInput(projection, new ProfileFlags(), 0, null, 10), P2026);
 
         ComponentResult platform = C(r, TaxComponents.PlatformTaxes);
@@ -299,7 +299,7 @@ public sealed class TaxEngine2026Tests
     [Fact]
     public void TVA_platit_se_scade_din_ce_e_de_pus_deoparte()
     {
-        var projection = new IncomeProjection(20_000, null, [], 20_000, 1000, 8, 10, PlatformAnnualEstimated: 20_000);
+        var projection = new IncomeProjection(20_000, null, [], 20_000, 1000, 8, 10, CommissionAnnualEstimated: 5_000);
         TaxResult r = Engine.Calculate(new TaxInput(projection, new ProfileFlags(), 0, null, 10, 0.21m, 300), P2026);
 
         r.Reserve.Total.ShouldBe(4_230 + 1_050 - 300);
@@ -326,7 +326,7 @@ public sealed class TaxEngine2026Tests
             0));
 
         decimal weeksRemaining = (new DateOnly(2026, 12, 31).DayNumber - new DateOnly(2026, 11, 14).DayNumber) / 7m;
-        projection.PlatformAnnualEstimated.ShouldBe(Math.Round(2_800 + 1_400 * weeksRemaining, 2));
+        projection.CommissionAnnualEstimated.ShouldBe(Math.Round(2_800 + 1_400 * weeksRemaining, 2));
     }
 
     [Fact]

@@ -18,9 +18,6 @@ public interface ITaxEngine
 /// </remarks>
 public sealed class TaxEngine2026 : ITaxEngine
 {
-    /// <summary>Comisionul platformelor, cât reține Bolt (și Uber) din brutul cursei.</summary>
-    public const decimal PlatformCommissionRate = Domain.Bolt.BoltCommission.Rate;
-
     /// <summary>Cota TVA când tabelul de cote nu are una valabilă la data calculului.</summary>
     public const decimal DefaultVatRate = 0.21m;
 
@@ -72,23 +69,19 @@ public sealed class TaxEngine2026 : ITaxEngine
         (ComponentResult cass, decimal cassDeductible) = Cass(n, flags, parameters);
         ComponentResult tax = IncomeTax(n, cas, cassDeductible, flags, parameters);
 
-        return Finish(input, parameters, [cas, cass, tax], PlatformVat(projection.PlatformAnnualEstimated ?? 0, input.VatRate), warnings);
+        return Finish(input, parameters, [cas, cass, tax], PlatformVat(projection.CommissionAnnualEstimated ?? 0, input.VatRate), warnings);
     }
 
     /// <summary>
-    /// TVA-ul intracomunitar estimat pe an: platformele facturează comisionul din alt stat UE, iar
-    /// PFA-ul datorează TVA pe el (taxare inversă, D301). Comisionul = 25% din încasările din
-    /// platforme (brutul curselor), TVA = 21% din comision. Cel real vine din facturile de comision,
-    /// în declarațiile lunare.
+    /// TVA-ul intracomunitar estimat: platformele facturează comisionul din alt stat UE, iar PFA-ul
+    /// datorează TVA pe el (taxare inversă, D301). Cel real vine din facturile de comision, în
+    /// declarațiile lunare.
     /// </summary>
-    private static ComponentResult PlatformVat(decimal platformIncome, decimal vatRate)
+    private static ComponentResult PlatformVat(decimal platformCommission, decimal vatRate)
     {
-        decimal income = Math.Max(0, platformIncome);
-        decimal commission = Math.Round(income * PlatformCommissionRate, 2, MidpointRounding.AwayFromZero);
+        decimal commission = Math.Max(0, platformCommission);
         return Estimated(TaxComponents.PlatformTaxes, Round(commission * vatRate), new Dictionary<string, object?>
         {
-            ["platformIncome"] = income,
-            ["commissionRate"] = PlatformCommissionRate,
             ["commission"] = commission,
             ["vatRate"] = vatRate,
         });

@@ -30,6 +30,22 @@ public sealed record EstimatedProjectionResponse(
     string? UncoveredPeriod,
     decimal UncoveredWeeks);
 
+/// <summary>
+/// O coloană din „Cât să pui deoparte”: ce s-a încasat și taxele lui. Netul e după comision și cheltuieli.
+/// </summary>
+/// <param name="Vat">TVA-ul intracomunitar, pe comisionul platformelor.</param>
+/// <param name="CassMinimumBase">Baza minimă legală a CASS, când netul e sub ea; altfel <c>null</c>.</param>
+public sealed record EstimatedTaxesColumnResponse(
+    decimal Income,
+    decimal Expenses,
+    decimal Net,
+    decimal? Cas,
+    decimal? Cass,
+    decimal? IncomeTax,
+    decimal? Vat,
+    decimal? Total,
+    decimal? CassMinimumBase);
+
 /// <summary>Cifrele contabile de până azi, din fișa contabilă: fără API și fără proiecție.</summary>
 public sealed record AccountingFiguresResponse(decimal? GrossIncome, decimal Expenses, decimal? NetIncome);
 
@@ -74,4 +90,7 @@ public sealed record EstimatedTaxesResponse(
     Guid? FinancialSnapshotId = null,
     IReadOnlyList<EstimatedTaxesRunSummary>? Runs = null,
     EstimatedThresholdsResponse? Thresholds = null,
-    AccountingFiguresResponse? Accounting = null);
+    AccountingFiguresResponse? Accounting = null,
+    // Doar pentru PFA: la ce a încasat până azi și dacă lucrează la fel până la 31 decembrie.
+    EstimatedTaxesColumnResponse? ToDate = null,
+    EstimatedTaxesColumnResponse? FullYear = null);

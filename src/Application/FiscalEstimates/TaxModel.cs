@@ -85,7 +85,8 @@ public sealed record ProfileFlags
 /// </summary>
 /// <param name="UncoveredPeriod">Perioada fără date („01.01.2026 – 30.04.2026”), socotită fără venit; <c>null</c> = acoperire completă.</param>
 /// <param name="UncoveredWeeks">Câte săptămâni are perioada fără date.</param>
-/// <param name="PlatformAnnualEstimated">Încasările din platforme estimate pe an: baza TVA-ului intracomunitar.</param>
+/// <param name="CommissionAnnualEstimated">Comisionul platformelor estimat pe an: baza TVA-ului intracomunitar.</param>
+/// <param name="GrossAnnualEstimated">Brutul estimat pe an, înainte de comision și cheltuieli.</param>
 public sealed record IncomeProjection(
     decimal? NetAnnualEstimated,
     string? UnavailableReason,
@@ -96,7 +97,8 @@ public sealed record IncomeProjection(
     decimal WeeksRemaining,
     string? UncoveredPeriod = null,
     decimal UncoveredWeeks = 0,
-    decimal? PlatformAnnualEstimated = null);
+    decimal? CommissionAnnualEstimated = null,
+    decimal? GrossAnnualEstimated = null);
 
 /// <summary>Tot ce intră în motor, imutabil. Nicio dată nu se citește din afara lui.</summary>
 public sealed record TaxInput(

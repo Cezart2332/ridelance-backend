@@ -474,7 +474,85 @@ internal static class EstimatedTaxesMapping
                     projection.WeeksRemaining,
                     projection.UncoveredPeriod,
                     projection.UncoveredWeeks),
-            Thresholds: thresholds);
+            Thresholds: thresholds,
+            ToDate: ToDate(latest, profile!.AnswersJson, parameters?.For(year)),
+            FullYear: FullYear(latest, projection));
+    }
+
+    /// <summary>Taxele dacă anul s-ar încheia azi: aceeași regulă, pe netul realizat, fără proiecție.</summary>
+    private static EstimatedTaxesColumnResponse? ToDate(FiscalEstimateRun run, string answersJson, TaxYearParameters? parameters)
+    {
+        if (run.Status is not (TaxStatuses.Estimated or TaxStatuses.Partial) || parameters is null || ReadSnapshot(run) is not { } snapshot)
+        {
+            return null;
+        }
+
+        decimal net = snapshot.GrossIncomeYtd - snapshot.DeductibleExpensesYtd;
+        TaxResult result = new TaxEngine2026().Calculate(
+            new TaxInput(
+                new IncomeProjection(net, null, [], net, null, 0, 0, CommissionAnnualEstimated: snapshot.PlatformCommissionYtd),
+                ProfileFlagsMapper.Map(FiscalProfileLabels.Answers(answersJson), false),
+                0,
+                null,
+                1,
+                snapshot.VatRate),
+            parameters);
+        return Column(
+            snapshot.GrossIncomeYtd,
+            net,
+            name => result.Components.Single(c => c.Component == name) is { Status: TaxStatuses.Estimated } c ? c.Amount : null,
+            result.Components.Single(c => c.Component == TaxComponents.Cass).Breakdown.GetValueOrDefault("minimumBase") as decimal?);
+    }
+
+    /// <summary>Taxele pe anul întreg, din rulare: ritmul de până acum dus până la 31 decembrie.</summary>
+    private static EstimatedTaxesColumnResponse? FullYear(FiscalEstimateRun run, IncomeProjection? projection)
+    {
+        if (projection is not { NetAnnualEstimated: { } net, GrossAnnualEstimated: { } gross })
+        {
+            return null;
+        }
+
+        decimal? minimum = null;
+        if (run.Calculations.FirstOrDefault(c => c.Component == TaxComponents.Cass) is { } cass)
+        {
+            using var breakdown = JsonDocument.Parse(cass.BreakdownJson);
+            minimum = breakdown.RootElement.TryGetProperty("minimumBase", out JsonElement value) && value.ValueKind == JsonValueKind.Number
+                ? value.GetDecimal()
+                : null;
+        }
+
+        return Column(
+            gross,
+            net,
+            name => run.Calculations.FirstOrDefault(c => c.Component == name) is { Status: TaxStatuses.Estimated } c ? c.Amount : null,
+            minimum);
+    }
+
+    private static EstimatedTaxesColumnResponse Column(decimal gross, decimal net, Func<string, decimal?> amount, decimal? cassMinimumBase)
+    {
+        decimal? cas = amount(TaxComponents.Cas);
+        decimal? cass = amount(TaxComponents.Cass);
+        decimal? tax = amount(TaxComponents.IncomeTax);
+        decimal? vat = amount(TaxComponents.PlatformTaxes);
+        // Un total cu o componentă lipsă ar părea complet.
+        decimal? total = cas + cass + tax + vat;
+        return new EstimatedTaxesColumnResponse(gross, gross - net, net, cas, cass, tax, vat, total, cassMinimumBase);
+    }
+
+    private static FinancialSnapshot? ReadSnapshot(FiscalEstimateRun run)
+    {
+        try
+        {
+            FinancialSnapshot? snapshot = string.IsNullOrEmpty(run.SnapshotJson)
+                ? null
+                : JsonSerializer.Deserialize<FinancialSnapshot>(run.SnapshotJson, FiscalProfileService.Json);
+            return snapshot?.Months is null ? null : snapshot;
+        }
+        catch (JsonException)
+        {
+            // Un snapshot vechi, în alt format: plafoanele apar cu zero încasări, nu cad.
+            return null;
+        }
     }
 
     /// <summary>
@@ -553,20 +631,7 @@ internal static class EstimatedTaxesMapping
     /// <summary>Încasările anului din snapshotul rulării, față de plafoanele TVA și CAS.</summary>
     private static EstimatedThresholdsResponse Thresholds(FiscalEstimateRun run, IncomeProjection? projection, TaxYearParameters? year)
     {
-        decimal incomeYtd = 0;
-        try
-        {
-            if (!string.IsNullOrEmpty(run.SnapshotJson) &&
-                JsonSerializer.Deserialize<FinancialSnapshot>(run.SnapshotJson, FiscalProfileService.Json) is { Months: not null } snapshot)
-            {
-                incomeYtd = snapshot.GrossIncomeYtd;
-            }
-        }
-        catch (JsonException)
-        {
-            // Un snapshot vechi, în alt format: plafoanele apar cu zero încasări, nu cad.
-        }
-
+        decimal incomeYtd = ReadSnapshot(run)?.GrossIncomeYtd ?? 0;
         return new EstimatedThresholdsResponse(
             Math.Round(incomeYtd, 2, MidpointRounding.AwayFromZero),
             projection?.NetAnnualEstimated,

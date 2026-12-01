@@ -256,6 +256,13 @@ internal sealed class SendRecurringDocumentationNotificationsCommandHandler(
             return null;
         }
 
-        return PfaTaxCalculator.ComputeThresholdProgress(totalIncome, verifiedExpenses, year, taxParameters.For(year));
+        // Plafoanele se măsoară pe net: comisionul platformelor e cheltuială, ca în „Cât să pui deoparte”.
+        Dictionary<int, FiscalEstimates.PlatformMonthFees> fees =
+            await FiscalEstimates.PlatformFees.MonthlyAsync(context, pfa.Id, userId, year, incomes, cancellationToken);
+        return PfaTaxCalculator.ComputeThresholdProgress(
+            totalIncome + fees.Values.Sum(f => f.UberFees),
+            verifiedExpenses + fees.Values.Sum(f => f.Fees),
+            year,
+            taxParameters.For(year));
     }
 }

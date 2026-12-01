@@ -58,13 +58,15 @@ public sealed record PfaTaxReserveResponse(
 /// RIDElance. Zero înseamnă că totul e validat. Cifra există ca profitul să nu pară mai sigur
 /// decât e: suma contează deja, dar nu a trecut încă pe la un om.
 /// </param>
+/// <param name="TaxRate">Taxele anului (cu TVA) ÷ netul anului: partea din profitul perioadei care merge la taxe.</param>
 public sealed record PfaRealProfitResponse(
     decimal NetEarnings,
     decimal DeductibleExpenses,
     decimal EstimatedTaxes,
     decimal Value,
     decimal? RetentionRatio,
-    decimal ExpensesAwaitingReview);
+    decimal ExpensesAwaitingReview,
+    decimal? TaxRate = null);
 
 public sealed record PfaPlatformSplitResponse(
     string Platform,
@@ -402,14 +404,14 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
         }
 
         // Profil confirmat: taxele vin din motorul de taxe estimate, nu din procente generice.
-        // TVA-ul și taxa de nerezident nu sunt configurate (spec taxe §9), deci nu apar deloc.
         decimal? effectiveRate = await EngineEffectiveRateAsync(pfa!.Id, fiscalYear, cancellationToken);
         return WithEngineTaxes(response, effectiveRate);
     }
 
     /// <summary>
     /// Cota efectivă din ultima rulare a motorului: taxele anuale estimate (doar componentele
-    /// calculate) ÷ netul anual estimat. Fără rulare curentă sau fără net: <c>null</c>.
+    /// calculate, cu TVA-ul pe comision, ca în „Cât să pui deoparte”) ÷ netul anual estimat. Fără rulare
+    /// curentă sau fără net: <c>null</c>.
     /// </summary>
     private async Task<decimal?> EngineEffectiveRateAsync(Guid pfaId, int year, CancellationToken cancellationToken)
     {
@@ -427,7 +429,7 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
         }
 
         decimal annualTaxes = run.Calculations
-            .Where(c => c.Component is TaxComponents.Cas or TaxComponents.Cass or TaxComponents.IncomeTax
+            .Where(c => c.Component is TaxComponents.Cas or TaxComponents.Cass or TaxComponents.IncomeTax or TaxComponents.PlatformTaxes
                 && c.Status == TaxStatuses.Estimated)
             .Sum(c => c.Amount ?? 0);
         if (!run.Calculations.Any(c => c.Component is TaxComponents.Cas or TaxComponents.Cass or TaxComponents.IncomeTax
@@ -480,6 +482,7 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
                 EstimatedTaxes = taxes,
                 Value = value,
                 RetentionRatio = profit.NetEarnings > 0 ? Math.Round(value / profit.NetEarnings, 4) : null,
+                TaxRate = Math.Round(r, 4),
             },
             Series = response.Series with
             {
@@ -553,25 +556,25 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
             .Where(o => MatchesPayment(o, ctx.Payment))
             .ToList();
 
-        // Venitul Bolt e brutul cursei, ca în PfaMonthlyIncomeRecalculator; comisionul e cel real (V1)
-        // sau calculat la import (Fleet API 2.0 nu-l mai trimite pe cursă: 25% din brut fără bacșiș).
+        // „Încasări nete” e după comision. Comisionul e cel real (V1) sau calculat la import (Fleet API 2.0
+        // nu-l mai trimite pe cursă: 25% din brut fără bacșiș).
         foreach (BoltOrder order in orders)
         {
-            bolt.Net += order.RidePrice;
-            bolt.Fees += order.Commission ?? 0m;
+            decimal fee = order.Commission ?? BoltCommission.Of(order.RidePrice, order.Tip);
+            bolt.Net += order.RidePrice - fee;
+            bolt.Fees += fee;
             if (IsCash(order))
             {
                 bolt.Cash += order.RidePrice;
-            }
-            else
-            {
-                bolt.Card += order.RidePrice;
             }
 
             bolt.Km += order.RideDistance / 1000.0;
             bolt.Hours += RideHours(order);
             bolt.Rides++;
         }
+
+        // Numerarul rămâne întreg la șofer; tot comisionul se reține din ce ajunge în cont, ca la Uber.
+        bolt.Card = ctx.Payment == "cash" ? 0m : Math.Max(0m, bolt.Net - bolt.Cash);
 
         var uber = new PlatformTotals();
         foreach (PfaDashboardPeriod.MonthSlice slice in period.SliceMonths())

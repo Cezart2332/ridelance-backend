@@ -3,13 +3,15 @@ using System.Globalization;
 namespace Application.FiscalEstimates;
 
 /// <summary>Venitul și cheltuielile unei luni din anul fiscal, din evidența PFA-ului.</summary>
-/// <param name="PlatformIncome">Încasările din platforme (Bolt, Uber) din RIDElance: baza TVA-ului intracomunitar estimat.</param>
-public sealed record MonthFigures(int Month, decimal Income, decimal Expenses, decimal PlatformIncome = 0);
+/// <param name="Income">Brut: ce a plătit pasagerul, înainte de comision.</param>
+/// <param name="Expenses">Cheltuielile deductibile, cu tot cu comisionul platformelor.</param>
+/// <param name="PlatformCommission">Comisionul platformelor: baza TVA-ului intracomunitar estimat.</param>
+public sealed record MonthFigures(int Month, decimal Income, decimal Expenses, decimal PlatformCommission = 0);
 
 /// <summary>
 /// Snapshotul financiar pe care rulează motorul (spec §4.1). Venitul vine din evidența lunară a
-/// PFA-ului (<c>PfaMonthlyIncome</c>: Bolt din API și Uber din CSV, net de comision, deci comisionul
-/// nu mai apare și ca cheltuială); cheltuielile, din cele deductibile cu document verificat.
+/// PFA-ului (<c>PfaMonthlyIncome</c>: Bolt din API și Uber din CSV), adus la brut, cu comisionul
+/// platformelor la cheltuieli (<see cref="PlatformFees"/>); restul, din cele deductibile cu document.
 /// Tranzacțiile bancare nu intră ca venit.
 /// </summary>
 /// <param name="RequiredFrom">De când trebuie să avem date: 1 ianuarie sau data înființării, dacă e mai târziu.</param>
@@ -26,7 +28,7 @@ public sealed record FinancialSnapshot(
     decimal RecordedVatPayments = 0)
 {
     public decimal GrossIncomeYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.Income);
-    public decimal PlatformIncomeYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.PlatformIncome);
+    public decimal PlatformCommissionYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.PlatformCommission);
     /// <summary>Cheltuielile anului, niciodată negative: netul realizat nu poate depăși venitul (QA 12).</summary>
     public decimal DeductibleExpensesYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => Math.Max(0, m.Expenses));
 }
@@ -100,7 +102,8 @@ public static class IncomeProjector
 
         decimal weeklyAverage = sample.Net / representativeDays * 7m;
         decimal netAnnual = netRealized + weeklyAverage * weeksRemaining;
-        decimal platformAnnual = snapshot.PlatformIncomeYtd + sample.Platform / representativeDays * 7m * weeksRemaining;
+        decimal commissionAnnual = snapshot.PlatformCommissionYtd + sample.Commission / representativeDays * 7m * weeksRemaining;
+        decimal grossAnnual = snapshot.GrossIncomeYtd + sample.Gross / representativeDays * 7m * weeksRemaining;
 
         return new IncomeProjection(
             Math.Round(netAnnual, 2, MidpointRounding.AwayFromZero),
@@ -112,14 +115,16 @@ public static class IncomeProjector
             Math.Round(weeksRemaining, 1, MidpointRounding.AwayFromZero),
             uncoveredPeriod,
             Math.Round(uncoveredWeeks, 1, MidpointRounding.AwayFromZero),
-            Math.Round(platformAnnual, 2, MidpointRounding.AwayFromZero));
+            Math.Round(commissionAnnual, 2, MidpointRounding.AwayFromZero),
+            Math.Round(grossAnnual, 2, MidpointRounding.AwayFromZero));
     }
 
     /// <summary>Zilele reprezentative și ce s-a încasat în ele.</summary>
     private sealed class Sample
     {
         public decimal Net { get; set; }
-        public decimal Platform { get; set; }
+        public decimal Gross { get; set; }
+        public decimal Commission { get; set; }
         public int Days { get; set; }
     }
 
@@ -142,7 +147,8 @@ public static class IncomeProjector
         }
 
         sample.Net += figures.Income - figures.Expenses;
-        sample.Platform += figures.PlatformIncome;
+        sample.Gross += figures.Income;
+        sample.Commission += figures.PlatformCommission;
         sample.Days += monthEnd.DayNumber - from.DayNumber + 1;
         return true;
     }

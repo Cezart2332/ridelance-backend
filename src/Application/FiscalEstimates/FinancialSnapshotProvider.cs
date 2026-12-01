@@ -48,7 +48,7 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
             .Where(e => e.PfaRegistrationId == pfa.Id && e.Date >= yearStart && e.Date <= effectiveAsOf &&
                 e.TransactionType == LedgerTransactionType.Expense && e.Category != LedgerSupport.PlatformCommissionCategory)
             .ToListAsync(cancellationToken);
-        // Platform income above already excludes commission. Other expenses use the same
+        // Comisionul platformelor e estimat mai jos, din curse. Other expenses use the same
         // justified, actually paid deductible portion as REF, never the uploaded invoice total.
         var expenses = paidExpenses.GroupBy(e => e.Date.Month)
             .Select(g => new { Month = g.Key, Amount = g.Sum(e => LedgerSupport.RefDeductible(e) ?? 0m) }).ToList();
@@ -61,21 +61,22 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
             .Where(m => m.PfaRegistrationId == pfa.Id && m.Year == year)
             .ToDictionaryAsync(m => m.Month, cancellationToken);
 
+        Dictionary<int, PlatformMonthFees> fees = await PlatformFees.MonthlyAsync(context, pfa.Id, pfa.UserId, year, incomes, cancellationToken);
         var platformMonths = Enumerable.Range(1, 12)
             .Select(month => new MonthFigures(
                 month,
-                // O singură înregistrare pe lună: venitul din platforme (net de comision) sau, dacă
-                // contabilul a trecut altfel împărțirea cash/card, totalul acela — niciodată amândouă.
-                incomes.Where(i => i.Month == month).Sum(i => i.ComputeVenitTotal()),
-                expenses.Where(e => e.Month == month).Sum(e => e.Amount) + depreciation.Where(e => e.Month == month).Sum(e => e.Amount),
-                incomes.Where(i => i.Month == month).Sum(i => i.ComputeVenitTotal())))
+                // O singură înregistrare pe lună: venitul din platforme sau, dacă contabilul a trecut altfel
+                // împărțirea cash/card, totalul acela — niciodată amândouă. Brut: Uber primește comisionul înapoi.
+                incomes.Where(i => i.Month == month).Sum(i => i.ComputeVenitTotal()) + fees[month].UberFees,
+                expenses.Where(e => e.Month == month).Sum(e => e.Amount) + depreciation.Where(e => e.Month == month).Sum(e => e.Amount) + fees[month].Fees,
+                fees[month].VatBase))
             .ToList();
 
         // Luna trecută de contabil pentru perioada de dinainte de RIDElance e totalul ei: înlocuiește
         // ce avem din platforme, nu se adună peste. TVA-ul acelor luni l-a declarat contabilul de
         // atunci: baza TVA-ului estimat rămâne doar ce s-a încasat prin RIDElance.
         var months = platformMonths
-            .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses, m.PlatformIncome) : m)
+            .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses, m.PlatformCommission) : m)
             .ToList();
 
         decimal recordedPayments = await AnnualTaxPaymentsAsync(context, pfa.Id, year, cancellationToken);
