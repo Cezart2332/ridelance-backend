@@ -102,8 +102,17 @@ internal sealed class RunMonthJobCommandHandler(
                 .Where(c => c.Period == period && c.Status == PfaMonthStatus.Ready)
                 .Select(c => c.PfaRegistrationId)
                 .ToListAsync(cancellationToken);
-            List<Guid> declared = await db.Declarations.Where(d => d.Period == period).Select(d => d.PfaRegistrationId).Distinct().ToListAsync(cancellationToken);
-            pfas = [.. pfas.Where(p => ready.Contains(p.Id) && !declared.Contains(p.Id))];
+            // Și PFA-urile cu o parte din declarații: una amânată (D100 până la certificat sau confirmare) se
+            // generează acum. Generarea sare peste tipurile care există deja.
+            int monthly = DeclarationTypes.Monthly.Count;
+            List<Guid> complete = [.. (await db.Declarations
+                    .Where(d => d.Period == period)
+                    .Select(d => new { d.PfaRegistrationId, d.Type })
+                    .ToListAsync(cancellationToken))
+                .GroupBy(d => d.PfaRegistrationId)
+                .Where(g => g.Select(d => d.Type).Distinct().Count() >= monthly)
+                .Select(g => g.Key)];
+            pfas = [.. pfas.Where(p => ready.Contains(p.Id) && !complete.Contains(p.Id))];
         }
         else if (job.Type == BackgroundJobType.ValidateDeclarations)
         {
@@ -131,8 +140,7 @@ internal sealed class RunMonthJobCommandHandler(
             {
                 BackgroundJobType.ProcessPeriod => await ProcessAsync(pfa, period, settings, cancellationToken),
                 BackgroundJobType.ValidateDeclarations => await ValidateAsync(pfa, period, job.CreatedByUserId, cancellationToken),
-                _ => await DeclarationGeneration.GenerateAsync(
-                    db, files, pfa, await MonthData.LoadAsync(db, period, [pfa.Id], cancellationToken), settings, job.CreatedByUserId, cancellationToken),
+                _ => await GenerateAsync(pfa, period, settings, job.CreatedByUserId, cancellationToken),
             };
 
             (ok ? results.Results : results.Errors).Add(new JobResultItem(pfa.Id, pfa.Name, message));
@@ -172,6 +180,14 @@ internal sealed class RunMonthJobCommandHandler(
         }
 
         return (allPassed, string.Join(" ", summaries));
+    }
+
+    /// <summary>Deciziile D100 se reiau întâi: un certificat de rezidență pus după procesarea lunii contează.</summary>
+    private async Task<(bool Ok, string Message)> GenerateAsync(ScopePfa pfa, string period, TaxEngineSettings settings, Guid? userId, CancellationToken cancellationToken)
+    {
+        await NonResident.NonResidentSync.SyncAsync(db, pfa.Id, cancellationToken);
+        return await DeclarationGeneration.GenerateAsync(
+            db, files, pfa, await MonthData.LoadAsync(db, period, [pfa.Id], cancellationToken), settings, userId, cancellationToken);
     }
 
     private async Task<(bool Ok, string Message)> ProcessAsync(ScopePfa pfa, string period, TaxEngineSettings settings, CancellationToken cancellationToken)

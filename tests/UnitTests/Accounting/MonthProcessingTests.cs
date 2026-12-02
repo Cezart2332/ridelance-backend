@@ -386,6 +386,46 @@ public sealed class MonthProcessingTests : IDisposable
 
     // ─── B5: statusuri, recipisă, rectificative ───────────────────────────────────────────────
 
+    /// <summary>
+    /// D100 amânat pentru certificatul de rezidență: după ce certificatul e completat, cardul arată suma, iar
+    /// generarea îl face, deși D301 și D390 există deja.
+    /// </summary>
+    [Fact]
+    public async Task A_deferred_D100_is_generated_once_the_certificate_is_valid()
+    {
+        SupplierTaxProfile bolt = await _db.SupplierTaxProfiles.SingleAsync(s => s.VatId == "EE102090374");
+        bolt.ResidenceCertValidTo = new DateOnly(2026, 1, 31);
+        await _db.SaveChangesAsync();
+
+        await GenerateIon();
+        (await IonVersions()).Select(v => v.Declaration.Type).ShouldNotContain(DeclarationType.D100);
+        (await Declarations(_ion)).Single(d => d.Type == DeclarationType.D100).Status.ShouldBe(DeclarationStatus.BlockedNeedsReview);
+
+        bolt.ResidenceCertValidTo = new DateOnly(2026, 12, 31);
+        await _db.SaveChangesAsync();
+        DeclarationSummary card = (await Declarations(_ion)).Single(d => d.Type == DeclarationType.D100);
+        (card.Status, card.Amount).ShouldBe((DeclarationStatus.Draft, 20m));
+
+        JobDto generated = await RunJob(BackgroundJobType.GenerateDeclarations);
+        generated.Errors.ShouldBeEmpty();
+        (await IonVersions()).Single(v => v.Declaration.Type == DeclarationType.D100).Amount.ShouldBe(20m);
+    }
+
+    /// <summary>Declarațiile unei luni se fac după ce luna e închisă: închiderea blochează datele, nu declarațiile.</summary>
+    [Fact]
+    public async Task A_closed_month_still_gets_its_declarations()
+    {
+        await GenerateIon();
+        Guid d301 = await IonVersion(DeclarationType.D301);
+        _db.PfaAccountingPeriods.Add(new PfaAccountingPeriod { Id = Guid.NewGuid(), PfaRegistrationId = _ion, Period = Period, Status = AccountingPeriodStatus.Closed });
+        await _db.SaveChangesAsync();
+
+        (await Transition(d301, DeclarationAction.Validate)).Value.Status.ShouldBe(DeclarationStatus.ReadyToSign);
+        (await Transition(d301, DeclarationAction.MarkSigned, "Semnat")).Value.Status.ShouldBe(DeclarationStatus.Signed);
+        (await Transition(d301, DeclarationAction.MarkSubmitted, "Depus prin SPV")).Value.Status.ShouldBe(DeclarationStatus.Submitted);
+        (await Receipt(d301, "INTERNT-7")).Value.Status.ShouldBe(DeclarationStatus.Accepted);
+    }
+
     [Fact]
     public async Task Declaration_goes_from_generated_to_accepted()
     {

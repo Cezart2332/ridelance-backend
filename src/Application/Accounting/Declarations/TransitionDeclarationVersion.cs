@@ -154,7 +154,8 @@ internal sealed class DeclarationActions(
             return Result.Failure<Guid>(DeclarationErrors.DeclarationNotFound);
         }
 
-        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, declaration.PfaRegistrationId, declaration.Period, cancellationToken);
+        // Luna închisă nu oprește declarațiile: ele se fac după închidere, din datele blocate.
+        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, declaration.PfaRegistrationId, string.Empty, cancellationToken);
         if (writable.IsFailure)
         {
             return Result.Failure<Guid>(writable.Error);
@@ -307,7 +308,10 @@ internal sealed class DeclarationActions(
         return Result.Success();
     }
 
-    /// <summary>Versiunea, dacă e cea curentă a declarației și dosarul e activ.</summary>
+    /// <summary>
+    /// Versiunea, dacă e cea curentă a declarației și dosarul e activ. Luna poate fi închisă: declarațiile lunii
+    /// se generează, se validează și se depun după închidere, din datele ei blocate.
+    /// </summary>
     private async Task<Result<DeclarationVersion>> CurrentVersionAsync(Guid versionId, CancellationToken cancellationToken)
     {
         DeclarationVersion? version = await db.DeclarationVersions.Include(v => v.Declaration).SingleOrDefaultAsync(v => v.Id == versionId, cancellationToken);
@@ -316,7 +320,7 @@ internal sealed class DeclarationActions(
             return Result.Failure<DeclarationVersion>(DeclarationErrors.VersionNotFound);
         }
 
-        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, version.Declaration.PfaRegistrationId, version.Declaration.Period, cancellationToken);
+        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, version.Declaration.PfaRegistrationId, string.Empty, cancellationToken);
         if (writable.IsFailure)
         {
             return Result.Failure<DeclarationVersion>(writable.Error);

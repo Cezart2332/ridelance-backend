@@ -115,9 +115,14 @@ internal sealed class ListDeclarationsQueryHandler(IApplicationDbContext db)
         PfaMonthCheck? check = await db.PfaMonthChecks.AsNoTracking()
             .SingleOrDefaultAsync(c => c.PfaRegistrationId == pfa.Id && c.Period == query.Period, cancellationToken);
         List<DeclarationSummaries.CurrentVersion> versions = await DeclarationSummaries.CurrentVersionsAsync(db, query.Period, [pfa.Id], cancellationToken);
-        MonthData? data = check?.Status == PfaMonthStatus.Ready
-            ? await MonthData.LoadAsync(db, query.Period, [pfa.Id], cancellationToken)
-            : null;
+        MonthData? data = null;
+        if (check?.Status == PfaMonthStatus.Ready)
+        {
+            // Previzualizarea D100 folosește deciziile de acum: un certificat de rezidență pus între timp contează imediat.
+            await NonResident.NonResidentSync.SyncAsync(db, pfa.Id, cancellationToken);
+            data = await MonthData.LoadAsync(db, query.Period, [pfa.Id], cancellationToken);
+        }
+
         var settings = TaxEngineSettings.ForPeriod(await TaxRuleSet.LoadAsync(db, cancellationToken), query.Period);
 
         return Result.Success(DeclarationSummaries.For(pfa, query.Period, check, versions, () => MonthlyTaxEngine.Calculate(data!.TaxInput(pfa.Id, settings))));
