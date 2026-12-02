@@ -146,6 +146,7 @@ public interface IApplicationDbContext
 
     DbSet<UberCsvImport> UberCsvImports { get; }
     DbSet<UberTrip> UberTrips { get; }
+    DbSet<UberPayment> UberPayments { get; }
     DbSet<Domain.Eldrive.EldriveInvite> EldriveInvites { get; }
     DbSet<Domain.Referrals.ReferralInvitation> ReferralInvitations { get; }
     DbSet<Domain.Accounting.LedgerMatchProposal> LedgerMatchProposals { get; }

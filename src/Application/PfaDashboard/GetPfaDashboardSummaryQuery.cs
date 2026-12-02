@@ -326,9 +326,24 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
             .Select(e => (e.Year, e.Month, e.AmountRon ?? 0m))
             .ToList();
 
-        List<UberCsvImport> uberForTotals = platform == "bolt" ? [] : uberImports;
-        var aggregation = new AggregationContext(boltOrders, uberForTotals, verifiedExpenses, timeZone, platform, payment);
-        var awaitingAggregation = new AggregationContext(boltOrders, uberForTotals, awaitingReview, timeZone, platform, payment);
+        UberDays uberDays = UberDays.Empty;
+        if (platform != "bolt" && pfa is not null && uberImports.Count > 0)
+        {
+            List<UberDays.Trip> uberTrips = await context.UberTrips
+                .AsNoTracking()
+                .Where(t => t.PfaRegistrationId == pfa.Id)
+                .Select(t => new UberDays.Trip(t.TripUuid, t.RequestedAtUtc, t.DroppedOffAtUtc, t.DistanceKm, t.Status))
+                .ToListAsync(cancellationToken);
+            List<UberDays.Payment> uberPayments = await context.UberPayments
+                .AsNoTracking()
+                .Where(p => p.PfaRegistrationId == pfa.Id)
+                .Select(p => new UberDays.Payment(p.UberCsvImportId, p.TripUuid, p.Description, p.ProcessedAtUtc, p.Earnings, p.CashCollected))
+                .ToListAsync(cancellationToken);
+            uberDays = UberDays.Build(uberImports, uberTrips, uberPayments, timeZone);
+        }
+
+        var aggregation = new AggregationContext(boltOrders, uberDays, verifiedExpenses, timeZone, platform, payment);
+        var awaitingAggregation = new AggregationContext(boltOrders, uberDays, awaitingReview, timeZone, platform, payment);
 
         PeriodTotals current = Aggregate(aggregation, period);
         PeriodTotals previous = Aggregate(aggregation, previousPeriod);
@@ -393,7 +408,7 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
                     OnboardingPending = UberOnboarded(),
                     Used = uberSource.Connected || Uses(PfaPlatformProvider.Uber),
                 }),
-            uberForTotals.Count > 0,
+            uberDays.Days.Any(d => d.Key >= period.From && d.Key <= period.To && d.Value.Spread),
             new PfaTaxProfileGateResponse(fiscalYear, FiscalProfileService.StatusCode(profileStatus), estimatesLocked));
 
         if (estimatesLocked)
@@ -503,7 +518,7 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
 
     private sealed record AggregationContext(
         List<BoltOrder> BoltOrders,
-        List<UberCsvImport> UberImports,
+        UberDays Uber,
         List<(int Year, int Month, decimal Amount)> VerifiedExpenses,
         TimeZoneInfo TimeZone,
         string Platform,
@@ -563,11 +578,7 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
         // Numerarul rămâne întreg la șofer; tot comisionul se reține din ce ajunge în cont, ca la Uber.
         bolt.Card = ctx.Payment == "cash" ? 0m : Math.Max(0m, bolt.Net - bolt.Cash);
 
-        var uber = new PlatformTotals();
-        foreach (PfaDashboardPeriod.MonthSlice slice in period.SliceMonths())
-        {
-            AddUberMonth(uber, ctx, slice);
-        }
+        PlatformTotals uber = UberTotals(ctx, period);
 
         decimal expenses = 0m;
         foreach (PfaDashboardPeriod.MonthSlice slice in period.SliceMonths())
@@ -583,49 +594,51 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
     }
 
     /// <summary>
-    /// Uber nu are curse individuale, doar totaluri pe lună, împărțite pe trei tipuri de raport
-    /// (earnings / hours / trips). O lună acoperită parțial intră proporțional cu zilele.
+    /// Zilele Uber ale perioadei (vezi <see cref="UberDays"/>). Filtrul de plată se aplică pe ponderea
+    /// numerarului în încasările perioadei: Uber nu spune care parte din comision e pe numerar.
     /// </summary>
-    private static void AddUberMonth(PlatformTotals uber, AggregationContext ctx, PfaDashboardPeriod.MonthSlice slice)
+    private static PlatformTotals UberTotals(AggregationContext ctx, PfaDashboardPeriod period)
     {
-        var monthImports = ctx.UberImports
-            .Where(i => i.Year == slice.Year && i.Month == slice.Month)
-            .ToList();
-
-        if (monthImports.Count == 0)
+        var uber = new PlatformTotals();
+        decimal net = 0m;
+        decimal fees = 0m;
+        decimal cash = 0m;
+        double hours = 0;
+        double km = 0;
+        double rides = 0;
+        for (DateOnly day = period.From; day <= period.To; day = day.AddDays(1))
         {
-            return;
+            if (ctx.Uber.Days.TryGetValue(day, out UberDays.Day? value))
+            {
+                net += value.Net;
+                fees += value.Fees;
+                cash += value.Cash;
+                hours += value.Hours;
+                km += value.Km;
+                rides += value.Rides;
+            }
         }
 
-        decimal net = monthImports.Where(IsEarnings).Sum(i => i.NetEarnings);
-        decimal fees = monthImports.Where(IsEarnings).Sum(i => i.Commission);
-        decimal cash = monthImports.Where(IsEarnings).Sum(i => i.CashCollected);
-        double hours = monthImports.Where(IsHours).Sum(i => i.OnlineHours);
-        double km = monthImports.Where(IsTrips).Sum(i => i.Kilometers);
-        int rides = monthImports.Where(IsHours).Sum(i => i.Trips);
-
-        // Filtrul de tip plată nu poate coborî sub nivelul lunii: se aplică proporțional,
-        // pe ponderea numerarului în încasările nete raportate de Uber.
-        decimal paymentShare = ctx.Payment switch
+        decimal share = ctx.Payment switch
         {
-            "cash" => net > 0 ? cash / net : 0m,
+            "cash" => net > 0 ? Math.Min(1m, cash / net) : 0m,
             "card" => net > 0 ? Math.Max(0m, net - cash) / net : 0m,
             _ => 1m
         };
 
-        decimal weight = slice.Weight * paymentShare;
-        if (weight <= 0m)
+        if (share <= 0m)
         {
-            return;
+            return uber;
         }
 
-        uber.Net += weight * net;
-        uber.Fees += weight * fees;
-        uber.Cash += ctx.Payment == "card" ? 0m : slice.Weight * cash;
-        uber.Card += ctx.Payment == "cash" ? 0m : slice.Weight * Math.Max(0m, net - cash);
-        uber.Hours += (double)weight * hours;
-        uber.Km += (double)weight * km;
-        uber.Rides += (int)Math.Round(weight * rides, MidpointRounding.AwayFromZero);
+        uber.Net = share * net;
+        uber.Fees = share * fees;
+        uber.Cash = ctx.Payment == "card" ? 0m : cash;
+        uber.Card = ctx.Payment == "cash" ? 0m : Math.Max(0m, net - cash);
+        uber.Hours = (double)share * hours;
+        uber.Km = (double)share * km;
+        uber.Rides = (int)Math.Round((decimal)((double)share * rides), MidpointRounding.AwayFromZero);
+        return uber;
     }
 
     /* ── Taxe ─────────────────────────────────────────────────────────────── */
@@ -825,15 +838,6 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
     }
 
     /* ── Helpers ──────────────────────────────────────────────────────────── */
-
-    private static bool IsEarnings(UberCsvImport import) =>
-        string.Equals(import.FileType, "earnings", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsHours(UberCsvImport import) =>
-        string.Equals(import.FileType, "hours", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsTrips(UberCsvImport import) =>
-        string.Equals(import.FileType, "trips", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsCash(BoltOrder order) =>
         order.PaymentMethod.Contains("cash", StringComparison.OrdinalIgnoreCase);

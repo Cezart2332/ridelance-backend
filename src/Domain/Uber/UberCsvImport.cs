@@ -23,6 +23,11 @@ public sealed class UberCsvImport : Entity
     public double OnlineHours { get; set; }
     public double RideHours { get; set; }
 
+    /// <summary>Zilele raportului, din numele fișierului Uber (<c>20261130-20261201-…</c>); <c>null</c> = toată luna.</summary>
+    public DateOnly? RangeStart { get; set; }
+
+    public DateOnly? RangeEnd { get; set; }
+
     public User User { get; set; } = null!;
     public PfaRegistration PfaRegistration { get; set; } = null!;
 }

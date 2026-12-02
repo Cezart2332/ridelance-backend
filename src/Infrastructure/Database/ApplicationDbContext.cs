@@ -152,6 +152,7 @@ public sealed class ApplicationDbContext(
 
     public DbSet<UberCsvImport> UberCsvImports { get; set; }
     public DbSet<UberTrip> UberTrips { get; set; }
+    public DbSet<UberPayment> UberPayments { get; set; }
     public DbSet<Domain.Eldrive.EldriveInvite> EldriveInvites { get; set; }
     public DbSet<Domain.Referrals.ReferralInvitation> ReferralInvitations { get; set; }
     public DbSet<Domain.Accounting.LedgerMatchProposal> LedgerMatchProposals { get; set; }

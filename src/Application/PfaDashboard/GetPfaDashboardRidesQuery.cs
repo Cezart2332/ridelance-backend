@@ -22,7 +22,7 @@ public sealed record PfaRideResponse(
 
 /// <remarks>
 /// Cursele Uber vin din raportul de curse importat. Raportul nu are câștigul pe cursă, deci
-/// <c>Net</c> e <c>null</c> pe ele. <c>UberRidesAvailable</c> spune dacă PFA-ul are măcar o
+/// <c>Net</c> vine din plățile pe comandă și e <c>null</c> fără ele. <c>UberRidesAvailable</c> spune dacă PFA-ul are măcar o
 /// cursă Uber salvată; fără ea, UI-ul explică de ce lista are doar Bolt.
 /// </remarks>
 public sealed record PfaRidesPageResponse(
@@ -97,7 +97,17 @@ internal sealed class GetPfaDashboardRidesQueryHandler(
                     && t.RequestedAtUtc < endUtc)
                 .ToListAsync(cancellationToken);
 
-            rides.AddRange(uberTrips.Select(Map));
+            // Încasarea cursei: tranzacțiile ei din plățile pe comandă (cursa, ajustările de tarif).
+            var tripIds = uberTrips.Select(t => t.TripUuid).ToList();
+            var earnings = (await context.UberPayments
+                    .AsNoTracking()
+                    .Where(p => p.UserId == userId && tripIds.Contains(p.TripUuid))
+                    .Select(p => new { p.TripUuid, p.Earnings })
+                    .ToListAsync(cancellationToken))
+                .GroupBy(p => p.TripUuid, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(g => g.Key, g => g.Sum(p => p.Earnings), StringComparer.OrdinalIgnoreCase);
+
+            rides.AddRange(uberTrips.Select(trip => Map(trip, earnings.TryGetValue(trip.TripUuid, out decimal net) ? net : null)));
         }
 
         IEnumerable<PfaRideResponse> filtered = payment switch
@@ -195,9 +205,9 @@ internal sealed class GetPfaDashboardRidesQueryHandler(
 
     /// <summary>
     /// O cursă Uber. Tipul plății vine ca <c>cash</c>, <c>braintree</c>, <c>apple_pay</c> etc. —
-    /// tot ce nu e numerar e card. Netul lipsește: Uber îl raportează doar pe lună.
+    /// tot ce nu e numerar e card. Încasarea vine din plățile pe comandă; fără ele lipsește.
     /// </summary>
-    private static PfaRideResponse Map(UberTrip trip)
+    private static PfaRideResponse Map(UberTrip trip, decimal? net)
     {
         double? durationMin = null;
         if (trip.DroppedOffAtUtc is DateTime droppedOff)
@@ -216,6 +226,6 @@ internal sealed class GetPfaDashboardRidesQueryHandler(
             trip.DistanceKm > 0 ? Math.Round(trip.DistanceKm, 1) : null,
             durationMin,
             trip.PaymentType.Equals("cash", StringComparison.OrdinalIgnoreCase) ? "cash" : "card",
-            Net: null);
+            Net: net);
     }
 }
