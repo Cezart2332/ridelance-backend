@@ -91,7 +91,7 @@ internal sealed class RecalculateEstimatedTaxesCommandHandler(
         int weeksLeft = Math.Max(1, (int)Math.Ceiling(Math.Max(0, yearEnd.DayNumber - snapshot.AsOf.DayNumber) / 7m));
         // „Am deja pus deoparte” nu mai apare în card: o sumă salvată înainte nu se mai scade pe
         // ascuns. Se scad doar plățile înregistrate de contabil.
-        var input = new TaxInput(projection, flags, snapshot.RecordedTaxPayments, null, weeksLeft, snapshot.VatRate, snapshot.RecordedVatPayments);
+        var input = new TaxInput(projection, flags, snapshot.RecordedTaxPayments, null, weeksLeft, snapshot.VatRate, snapshot.RecordedVatPayments, Decimals: 2);
 
         TaxResult result = engine.Calculate(input, parameters.For(profile.TaxYear));
 
@@ -480,7 +480,7 @@ internal static class EstimatedTaxesMapping
     }
 
     /// <summary>Taxele dacă anul s-ar încheia azi: aceeași regulă, pe netul realizat, fără proiecție.</summary>
-    private static EstimatedTaxesColumnResponse? ToDate(FiscalEstimateRun run, string answersJson, TaxYearParameters? parameters)
+    internal static EstimatedTaxesColumnResponse? ToDate(FiscalEstimateRun run, string answersJson, TaxYearParameters? parameters)
     {
         if (run.Status is not (TaxStatuses.Estimated or TaxStatuses.Partial) || parameters is null || ReadSnapshot(run) is not { } snapshot)
         {
@@ -495,7 +495,8 @@ internal static class EstimatedTaxesMapping
                 0,
                 null,
                 1,
-                snapshot.VatRate),
+                snapshot.VatRate,
+                Decimals: 2),
             parameters);
         return Column(
             snapshot.GrossIncomeYtd,

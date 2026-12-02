@@ -49,27 +49,40 @@ public sealed class ClientTaxCardTests : IDisposable
 
         EstimatedTaxesResponse card = await Card();
 
-        card.ToDate.ShouldBe(new EstimatedTaxesColumnResponse(3_514.72m, 878.68m, 2_636.04m, 0, 2_430, 237, 185, 2_852, 24_300));
+        card.ToDate.ShouldBe(new EstimatedTaxesColumnResponse(3_514.72m, 878.68m, 2_636.04m, 0, 2_430, 237.24m, 184.52m, 2_851.76m, 24_300));
         // 30 de zile de activitate, 30 rămase: anul întreg e dublul.
-        card.FullYear.ShouldBe(new EstimatedTaxesColumnResponse(7_029.44m, 1_757.36m, 5_272.08m, 0, 2_430, 475, 369, 3_274, 24_300));
-        card.Reserve!.Total.ShouldBe(3_274);
+        card.FullYear.ShouldBe(new EstimatedTaxesColumnResponse(7_029.44m, 1_757.36m, 5_272.08m, 0, 2_430, 474.49m, 369.05m, 3_273.54m, 24_300));
+        card.Reserve!.Total.ShouldBe(3_273.54m);
     }
 
     [Fact]
-    public async Task The_profit_card_uses_the_same_taxes_as_the_year_and_net_is_after_commission()
+    public async Task The_profit_card_shows_the_same_taxes_to_date_and_net_is_after_commission()
     {
         Bolt(3_514.72m, 878.68m);
-        await Card();
+        EstimatedTaxesResponse card = await Card();
 
         PfaDashboardSummaryResponse summary = await Summary();
 
         summary.Kpis.NetEarnings.Value.ShouldBe(2_636.04m);
         summary.Kpis.PlatformFees.Value.ShouldBe(878.68m);
         PfaRealProfitResponse profit = summary.RealProfit!;
-        // 3.274 din 5.272,08 lei: aceeași parte din orice perioadă.
-        profit.TaxRate.ShouldBe(0.6210m);
-        profit.EstimatedTaxes.ShouldBe(1_637.00m);
-        profit.Value.ShouldBe(999.04m);
+        profit.EstimatedTaxes.ShouldBe(2_851.76m);
+        profit.EstimatedTaxes.ShouldBe(card.ToDate!.Total!.Value);
+        // Minimul de CASS al anului e mai mare decât netul de până acum.
+        profit.Value.ShouldBe(-215.72m);
+    }
+
+    /// <summary>O perioadă mai scurtă ia din taxele de până azi partea netului ei.</summary>
+    [Fact]
+    public async Task A_shorter_period_takes_its_part_of_the_taxes_to_date()
+    {
+        Bolt(30_000m, 7_500m);
+        Bolt(10_000m, 2_500m, day: 20);
+        EstimatedTaxesResponse card = await Card();
+
+        decimal total = card.ToDate!.Total!.Value;
+        (await Summary()).RealProfit!.EstimatedTaxes.ShouldBe(total);
+        (await Summary(from: 15)).RealProfit!.EstimatedTaxes.ShouldBe(total / 4);
     }
 
     [Fact]
@@ -120,7 +133,7 @@ public sealed class ClientTaxCardTests : IDisposable
 
     public void Dispose() => _db.Dispose();
 
-    private void Bolt(decimal price, decimal commission, string payment = "card")
+    private void Bolt(decimal price, decimal commission, string payment = "card", int day = 10)
     {
         _db.BoltOrders.Add(new BoltOrder
         {
@@ -128,7 +141,7 @@ public sealed class ClientTaxCardTests : IDisposable
             UserId = _user.Id,
             OrderStatus = "finished",
             PaymentMethod = payment,
-            OrderCreatedTime = new DateTime(2026, 11, 10, 10, 0, 0, DateTimeKind.Utc),
+            OrderCreatedTime = new DateTime(2026, 11, day, 10, 0, 0, DateTimeKind.Utc),
             RidePrice = price,
             Commission = commission,
         });
@@ -150,9 +163,9 @@ public sealed class ClientTaxCardTests : IDisposable
         return await EstimatedTaxesMapping.BuildAsync(_db, _pfa.Id, 2026, staff: false, CancellationToken.None, new TaxYearParametersProvider());
     }
 
-    private async Task<PfaDashboardSummaryResponse> Summary() =>
+    private async Task<PfaDashboardSummaryResponse> Summary(int from = 1) =>
         (await new GetPfaDashboardSummaryQueryHandler(_db, new FixedUser(_user.Id), Options.Create(new FiscalPolicyOptions()), new TaxYearParametersProvider())
-            .Handle(new GetPfaDashboardSummaryQuery(new DateOnly(2026, 11, 1), new DateOnly(2026, 11, 30), null, null), CancellationToken.None)).Value;
+            .Handle(new GetPfaDashboardSummaryQuery(new DateOnly(2026, 11, from), new DateOnly(2026, 11, 30), null, null), CancellationToken.None)).Value;
 
     private sealed class FixedUser(Guid id) : IUserContext
     {

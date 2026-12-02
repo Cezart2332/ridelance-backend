@@ -101,6 +101,7 @@ public sealed record IncomeProjection(
     decimal? GrossAnnualEstimated = null);
 
 /// <summary>Tot ce intră în motor, imutabil. Nicio dată nu se citește din afara lui.</summary>
+/// <param name="Decimals">0 pentru declarații și fișa contabilă (la leu), 2 pentru estimările clientului.</param>
 public sealed record TaxInput(
     IncomeProjection Projection,
     ProfileFlags Flags,
@@ -108,7 +109,8 @@ public sealed record TaxInput(
     decimal? ExistingReserve,
     int WeeksLeftInYear,
     decimal VatRate = TaxEngine2026.DefaultVatRate,
-    decimal RecordedVatPayments = 0);
+    decimal RecordedVatPayments = 0,
+    int Decimals = 0);
 
 public sealed record ComponentResult(
     string Component,

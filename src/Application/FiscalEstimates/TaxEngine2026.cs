@@ -11,7 +11,7 @@ public interface ITaxEngine
 /// contează vine în <see cref="TaxInput"/>, iar parametrii anului din configurație.
 /// </summary>
 /// <remarks>
-/// Fiecare componentă finală se rotunjește la leu, <see cref="MidpointRounding.AwayFromZero"/>;
+/// Fiecare componentă finală se rotunjește la <see cref="TaxInput.Decimals"/> (la leu în declarații), <see cref="MidpointRounding.AwayFromZero"/>;
 /// impozitul se calculează din CAS și CASS deductibilă deja rotunjite. De confirmat de specialist.
 /// TVA-ul intracomunitar e o estimare (<see cref="PlatformVat"/>) și intră în suma de pus deoparte;
 /// impozitul nerezidenților nu intră.
@@ -65,11 +65,11 @@ public sealed class TaxEngine2026 : ITaxEngine
             warnings.Add(TaxWarnings.CoverageGap);
         }
 
-        ComponentResult cas = Cas(n, flags, parameters, warnings);
-        (ComponentResult cass, decimal cassDeductible) = Cass(n, flags, parameters);
-        ComponentResult tax = IncomeTax(n, cas, cassDeductible, flags, parameters);
+        ComponentResult cas = Cas(n, flags, parameters, warnings, input.Decimals);
+        (ComponentResult cass, decimal cassDeductible) = Cass(n, flags, parameters, input.Decimals);
+        ComponentResult tax = IncomeTax(n, cas, cassDeductible, flags, parameters, input.Decimals);
 
-        return Finish(input, parameters, [cas, cass, tax], PlatformVat(projection.CommissionAnnualEstimated ?? 0, input.VatRate), warnings);
+        return Finish(input, parameters, [cas, cass, tax], PlatformVat(projection.CommissionAnnualEstimated ?? 0, input.VatRate, input.Decimals), warnings);
     }
 
     /// <summary>
@@ -77,10 +77,10 @@ public sealed class TaxEngine2026 : ITaxEngine
     /// datorează TVA pe el (taxare inversă, D301). Cel real vine din facturile de comision, în
     /// declarațiile lunare.
     /// </summary>
-    private static ComponentResult PlatformVat(decimal platformCommission, decimal vatRate)
+    private static ComponentResult PlatformVat(decimal platformCommission, decimal vatRate, int decimals)
     {
         decimal commission = Math.Max(0, platformCommission);
-        return Estimated(TaxComponents.PlatformTaxes, Round(commission * vatRate), new Dictionary<string, object?>
+        return Estimated(TaxComponents.PlatformTaxes, Round(commission * vatRate, decimals), new Dictionary<string, object?>
         {
             ["commission"] = commission,
             ["vatRate"] = vatRate,
@@ -94,7 +94,7 @@ public sealed class TaxEngine2026 : ITaxEngine
     /// CAS: 0 sub 12 salarii minime, apoi pe baza de 12 sau 24 de salarii (art. 148). Pensionarul
     /// nu datorează CAS (art. 150 alin. (1)); studentul și angajatul da.
     /// </summary>
-    private static ComponentResult Cas(decimal n, ProfileFlags flags, TaxYearParameters p, List<string> warnings)
+    private static ComponentResult Cas(decimal n, ProfileFlags flags, TaxYearParameters p, List<string> warnings, int decimals)
     {
         if (flags.Pensioner)
         {
@@ -120,7 +120,7 @@ public sealed class TaxEngine2026 : ITaxEngine
             warnings.Add(TaxWarnings.CasThresholdNear);
         }
 
-        return Estimated(TaxComponents.Cas, Round(p.CasRate * casBase), new Dictionary<string, object?>
+        return Estimated(TaxComponents.Cas, Round(p.CasRate * casBase, decimals), new Dictionary<string, object?>
         {
             ["N"] = n,
             ["base"] = casBase,
@@ -133,10 +133,10 @@ public sealed class TaxEngine2026 : ITaxEngine
     /// completează până la minim (art. 174 alin. (6)), cu excepția pensionarului, studentului și
     /// angajatului full-time (art. 174 alin. (7) și (8)). Deductibilul pentru impozit rămâne 10% din net.
     /// </summary>
-    private static (ComponentResult Result, decimal Deductible) Cass(decimal n, ProfileFlags flags, TaxYearParameters p)
+    private static (ComponentResult Result, decimal Deductible) Cass(decimal n, ProfileFlags flags, TaxYearParameters p, int decimals)
     {
         decimal baseCass = Math.Min(n, p.CassMaxBase);
-        decimal deductible = Round(p.CassRate * baseCass);
+        decimal deductible = Round(p.CassRate * baseCass, decimals);
         var breakdown = new Dictionary<string, object?>
         {
             ["N"] = n,
@@ -168,7 +168,7 @@ public sealed class TaxEngine2026 : ITaxEngine
 
         breakdown["branch"] = "minimum";
         breakdown["minimumBase"] = p.CassMinThreshold;
-        return (Estimated(TaxComponents.Cass, Round(p.CassRate * p.CassMinThreshold), breakdown), deductible);
+        return (Estimated(TaxComponents.Cass, Round(p.CassRate * p.CassMinThreshold, decimals), breakdown), deductible);
     }
 
     private static string? CassMinimumException(ProfileFlags flags)
@@ -186,7 +186,7 @@ public sealed class TaxEngine2026 : ITaxEngine
         return flags.Student ? "student" : null;
     }
 
-    private static ComponentResult IncomeTax(decimal n, ComponentResult cas, decimal cassDeductible, ProfileFlags flags, TaxYearParameters p)
+    private static ComponentResult IncomeTax(decimal n, ComponentResult cas, decimal cassDeductible, ProfileFlags flags, TaxYearParameters p, int decimals)
     {
         if (cas.Status != TaxStatuses.Estimated)
         {
@@ -199,12 +199,12 @@ public sealed class TaxEngine2026 : ITaxEngine
         }
 
         // Pierderea reportată acoperă cel mult o parte din netul anului (70% din 2023).
-        decimal losses = flags.CarriedLossesAmount is decimal carried ? Round(Math.Min(carried, p.CarriedLossOffsetLimit * n)) : 0;
+        decimal losses = flags.CarriedLossesAmount is decimal carried ? Round(Math.Min(carried, p.CarriedLossOffsetLimit * n), decimals) : 0;
 
         // Se scade CASS deductibilă (10% din N), nu CASS completată la minim.
         decimal casAmount = cas.Amount ?? 0;
         decimal taxBase = Math.Max(0, n - losses - casAmount - cassDeductible);
-        return Estimated(TaxComponents.IncomeTax, Round(p.IncomeTaxRate * taxBase), new Dictionary<string, object?>
+        return Estimated(TaxComponents.IncomeTax, Round(p.IncomeTaxRate * taxBase, decimals), new Dictionary<string, object?>
         {
             ["N"] = n,
             ["carriedLosses"] = losses,
@@ -253,7 +253,7 @@ public sealed class TaxEngine2026 : ITaxEngine
             decimal annual = known.Sum(c => c.Amount ?? 0);
             decimal remaining = Math.Max(0, annual - input.RecordedTaxPayments - input.RecordedVatPayments);
             decimal toSetAside = Math.Max(0, remaining - (input.ExistingReserve ?? 0));
-            decimal weekly = Round(toSetAside / Math.Max(1, input.WeeksLeftInYear));
+            decimal weekly = Round(toSetAside / Math.Max(1, input.WeeksLeftInYear), input.Decimals);
             reserve = new ReserveResult(
                 missing.Count == 0 ? TaxStatuses.Estimated : TaxStatuses.Partial,
                 toSetAside,
@@ -283,5 +283,5 @@ public sealed class TaxEngine2026 : ITaxEngine
     /// <summary>Între 90% și 100% dintr-un plafon CAS.</summary>
     private static bool IsNear(decimal value, decimal threshold) => value >= threshold * 0.9m && value < threshold;
 
-    internal static decimal Round(decimal value) => Math.Round(value, 0, MidpointRounding.AwayFromZero);
+    internal static decimal Round(decimal value, int decimals = 0) => Math.Round(value, decimals, MidpointRounding.AwayFromZero);
 }

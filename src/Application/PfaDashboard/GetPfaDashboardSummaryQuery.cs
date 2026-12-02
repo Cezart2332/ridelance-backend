@@ -58,15 +58,13 @@ public sealed record PfaTaxReserveResponse(
 /// RIDElance. Zero înseamnă că totul e validat. Cifra există ca profitul să nu pară mai sigur
 /// decât e: suma contează deja, dar nu a trecut încă pe la un om.
 /// </param>
-/// <param name="TaxRate">Taxele anului (cu TVA) ÷ netul anului: partea din profitul perioadei care merge la taxe.</param>
 public sealed record PfaRealProfitResponse(
     decimal NetEarnings,
     decimal DeductibleExpenses,
     decimal EstimatedTaxes,
     decimal Value,
     decimal? RetentionRatio,
-    decimal ExpensesAwaitingReview,
-    decimal? TaxRate = null);
+    decimal ExpensesAwaitingReview);
 
 public sealed record PfaPlatformSplitResponse(
     string Platform,
@@ -404,50 +402,40 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
         }
 
         // Profil confirmat: taxele vin din motorul de taxe estimate, nu din procente generice.
-        decimal? effectiveRate = await EngineEffectiveRateAsync(pfa!.Id, fiscalYear, cancellationToken);
-        return WithEngineTaxes(response, effectiveRate);
+        decimal? taxShare = await TaxShareToDateAsync(pfa!.Id, fiscalYear, cancellationToken);
+        return WithEngineTaxes(response, taxShare);
     }
 
     /// <summary>
-    /// Cota efectivă din ultima rulare a motorului: taxele anuale estimate (doar componentele
-    /// calculate, cu TVA-ul pe comision, ca în „Cât să pui deoparte”) ÷ netul anual estimat. Fără rulare
-    /// curentă sau fără net: <c>null</c>.
+    /// Taxele la ce s-a încasat până azi (coloana „Până azi” din „Cât să pui deoparte”, doar componentele
+    /// calculate) pe leu de net. Fără rulare curentă: <c>null</c>.
     /// </summary>
-    private async Task<decimal?> EngineEffectiveRateAsync(Guid pfaId, int year, CancellationToken cancellationToken)
+    private async Task<decimal?> TaxShareToDateAsync(Guid pfaId, int year, CancellationToken cancellationToken)
     {
         FiscalEstimateRun? run = await context.FiscalEstimateRuns
             .AsNoTracking()
-            .Include(r => r.Calculations)
             .Where(r => r.PfaRegistrationId == pfaId && r.TaxYear == year)
             .OrderByDescending(r => r.CreatedAtUtc)
             .ThenBy(r => r.Stale)
             .FirstOrDefaultAsync(cancellationToken);
-
         if (run is null || run.Stale)
         {
             return null;
         }
 
-        decimal annualTaxes = run.Calculations
-            .Where(c => c.Component is TaxComponents.Cas or TaxComponents.Cass or TaxComponents.IncomeTax or TaxComponents.PlatformTaxes
-                && c.Status == TaxStatuses.Estimated)
-            .Sum(c => c.Amount ?? 0);
-        if (!run.Calculations.Any(c => c.Component is TaxComponents.Cas or TaxComponents.Cass or TaxComponents.IncomeTax
-                && c.Status == TaxStatuses.Estimated))
+        string answers = await context.PfaTaxProfiles
+            .AsNoTracking()
+            .Where(p => p.PfaRegistrationId == pfaId && p.TaxYear == year)
+            .Select(p => p.AnswersJson)
+            .FirstAsync(cancellationToken);
+        FiscalEstimates.EstimatedTaxesColumnResponse? toDate = FiscalEstimates.EstimatedTaxesMapping.ToDate(run, answers, taxParameters.For(year));
+        if (toDate is null || (toDate.Cas ?? toDate.Cass ?? toDate.IncomeTax) is null)
         {
             return null;
         }
 
-        using var assumptions = System.Text.Json.JsonDocument.Parse(run.AssumptionsJson);
-        if (!assumptions.RootElement.TryGetProperty("projection", out System.Text.Json.JsonElement projection)
-            || !projection.TryGetProperty("netAnnualEstimated", out System.Text.Json.JsonElement net)
-            || net.ValueKind != System.Text.Json.JsonValueKind.Number)
-        {
-            return null;
-        }
-
-        decimal netAnnual = net.GetDecimal();
-        return netAnnual > 0 ? annualTaxes / netAnnual : 0;
+        decimal taxes = (toDate.Cas ?? 0) + (toDate.Cass ?? 0) + (toDate.IncomeTax ?? 0) + (toDate.Vat ?? 0);
+        return toDate.Net > 0 ? taxes / toDate.Net : 0;
     }
 
     /// <summary>
@@ -482,7 +470,6 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
                 EstimatedTaxes = taxes,
                 Value = value,
                 RetentionRatio = profit.NetEarnings > 0 ? Math.Round(value / profit.NetEarnings, 4) : null,
-                TaxRate = Math.Round(r, 4),
             },
             Series = response.Series with
             {
