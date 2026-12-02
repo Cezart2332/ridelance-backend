@@ -34,7 +34,8 @@ internal sealed class D301MapperV1 : IDeclarationXmlMapper
             DRec = (byte)(input.Rectificative ? 1 : 0),
             MijlTrans = 0,
             Temei = 0,
-            Cif = input.Taxpayer.Cui,
+            // „Cod de înregistrare în scopuri de TVA”: codul art. 317, fără „RO”; nu CUI-ul.
+            Cif = VatCode(input.Taxpayer),
             Denumire = AnafFormat.Text(input.Taxpayer.Name),
             Adresa = AnafFormat.Text(input.Taxpayer.Address),
             Banca = AnafFormat.Text(input.Taxpayer.BankName),
@@ -75,9 +76,9 @@ internal sealed class D301MapperV1 : IDeclarationXmlMapper
             messages.Add(new ValidationMessage("luna", $"Perioada din XML ({declaration.Luna}/{declaration.An}) nu e {input.Period}."));
         }
 
-        if (declaration.Cif != input.Taxpayer.Cui)
+        if (declaration.Cif != VatCode(input.Taxpayer))
         {
-            messages.Add(new ValidationMessage("cif", $"CIF-ul din XML ({declaration.Cif}) diferă de al PFA-ului ({input.Taxpayer.Cui})."));
+            messages.Add(new ValidationMessage("cif", $"Codul de TVA din XML ({declaration.Cif}) diferă de codul art. 317 al PFA-ului ({input.Taxpayer.VatCode ?? "lipsă"})."));
         }
 
         if ((decimal)declaration.Tva4 != input.Amount)
@@ -160,4 +161,7 @@ internal sealed class D301MapperV1 : IDeclarationXmlMapper
             (decimal)d.Tva1 + (decimal)d.Tva2 + (decimal)d.Tva3 + (decimal)d.Tva4 + (decimal)d.Tva5);
 
     private static string Amount(double value) => AccountingJson.Amount((decimal)value);
+
+    /// <summary>Codul de TVA art. 317 fără prefixul „RO”; gol dacă lipsește (validarea RIDElance îl cere).</summary>
+    private static string VatCode(AnafTaxpayer taxpayer) => AnafFormat.VatNumber(taxpayer.VatCode);
 }

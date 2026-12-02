@@ -302,12 +302,12 @@ internal sealed class DeclarationValidator(
             messages.Add(new ValidationMessage("nume_declar", "Lipsește numele sau prenumele titularului (declarantul)."));
         }
 
-        if (type == DeclarationType.D390 && !IsVatCode(taxpayer.VatCode))
+        if (type is DeclarationType.D301 or DeclarationType.D390 && !IsVatCode(taxpayer.VatCode))
         {
             messages.Add(new ValidationMessage(
                 "cui",
                 taxpayer.VatCode is null
-                    ? "Lipsește codul de TVA art. 317 (Setări contabilitate). D390 cere codul de TVA, nu CUI-ul."
+                    ? "Lipsește codul de TVA art. 317 (Setări contabilitate). D301 și D390 cer codul de TVA, nu CUI-ul."
                     : $"Codul de TVA art. 317 („{taxpayer.VatCode}”) nu e valid."));
         }
 

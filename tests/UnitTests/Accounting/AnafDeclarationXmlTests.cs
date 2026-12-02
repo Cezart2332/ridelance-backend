@@ -177,7 +177,7 @@ public sealed class AnafDeclarationXmlTests
     {
         AnafDeclarationInput input = AnafTestSupport.Input(DeclarationType.D301) with
         {
-            Taxpayer = AnafTestSupport.Ion with { Cui = "RO12345674" },
+            Taxpayer = AnafTestSupport.Ion with { VatCode = "RO0123" },
         };
 
         IReadOnlyList<ValidationMessage> messages = _service.ValidateSchema(AnafSchemaCorrections.D301V1, _service.Build("v1-20200130", input));
@@ -230,6 +230,21 @@ public sealed class AnafDeclarationXmlTests
     [Fact]
     public void Operator_name_keeps_only_the_allowed_characters() =>
         AnafFormat.OperatorName("Uber B.V. (Amsterdam) & Co, Ltd").ShouldBe("Uber B.V. Amsterdam Co Ltd");
+
+    /// <summary>D301 și D390 au codul de TVA art. 317 (fără „RO”), care poate diferi de CUI; D100 rămâne pe CUI.</summary>
+    [Theory]
+    [InlineData(DeclarationType.D100, "v2-20220224", "cui", "12345674")]
+    [InlineData(DeclarationType.D301, "v1-20200130", "cif", "51321900")]
+    [InlineData(DeclarationType.D390, "v3-20210212", "cui", "51321900")]
+    public void Vat_declarations_carry_the_art_317_vat_code_not_the_cui(DeclarationType type, string version, string attribute, string expected)
+    {
+        AnafDeclarationInput input = AnafTestSupport.Input(type) with { Taxpayer = AnafTestSupport.Ion with { VatCode = "RO51321900" } };
+
+        byte[] xml = _service.Build(version, input);
+
+        ((string?)XDocument.Parse(Encoding.UTF8.GetString(xml)).Root!.Attribute(attribute)).ShouldBe(expected);
+        _service.VerifyContent(version, input, xml).ShouldBeEmpty();
+    }
 
     private XElement Build(DeclarationType type, string version) =>
         XDocument.Parse(Encoding.UTF8.GetString(_service.Build(version, AnafTestSupport.Input(type)))).Root!;

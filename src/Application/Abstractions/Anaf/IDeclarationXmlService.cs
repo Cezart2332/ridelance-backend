@@ -10,7 +10,7 @@ namespace Application.Abstractions.Anaf;
 /// <param name="Iban">Contul (D301). Nu se păstrează în snapshot, doar în XML-ul criptat.</param>
 /// <param name="VatCode">
 /// Codul de TVA art. 317 (<c>RO51321900</c>), din Setări contabilitate; poate diferi de „RO” + CUI.
-/// D390 cere „codul de înregistrare în scopuri de TVA”, deci acesta, nu CUI-ul.
+/// D301 și D390 cer „codul de înregistrare în scopuri de TVA”, deci acesta, nu CUI-ul.
 /// </param>
 /// <param name="Representative">Împuternicitul; <c>null</c> = depune titularul.</param>
 /// <param name="MissingMandate">Ce lipsește ca să depună împuternicitul; <c>null</c> dacă nu lipsește nimic.</param>
