@@ -53,6 +53,13 @@ internal sealed class RuleAndSettingsEndpoints : IEndpoint
             CancellationToken cancellationToken) =>
             (await handler.Handle(new UpdatePfaSettingsCommand(pfaId, change), cancellationToken)).Match(Results.Ok, CustomResults.Problem));
 
+        group.MapPut("pfas/{pfaId:guid}/address", async (
+            Guid pfaId,
+            PfaAddressDto address,
+            ICommandHandler<UpdatePfaAddressCommand, PfaAccountingSettingsDto> handler,
+            CancellationToken cancellationToken) =>
+            (await handler.Handle(new UpdatePfaAddressCommand(pfaId, address), cancellationToken)).Match(Results.Ok, CustomResults.Problem));
+
         group.MapPost("pfas/{pfaId:guid}/cash/evidence", async (
             Guid pfaId,
             [FromForm] IFormFile file,

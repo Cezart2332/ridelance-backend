@@ -82,7 +82,11 @@ public sealed record PfaAccountingSettingsDto(
     DeductibilityType VehicleDeductibility,
     CashRegisterStateDto Cash,
     IReadOnlyList<SettingHistoryEntry> History,
-    IReadOnlyList<CategoryDeductibilityDto>? CategoryDeductibility = null);
+    IReadOnlyList<CategoryDeductibilityDto>? CategoryDeductibility = null,
+    PfaAddressDto? Address = null);
+
+/// <summary>Domiciliul fiscal al PFA-ului: adresa din antetul declarațiilor ANAF.</summary>
+public sealed record PfaAddressDto(string? Street, string? Number, string? City, string? County);
 
 /// <summary>De unde vine procentul unei categorii pentru un PFA.</summary>
 [System.Text.Json.Serialization.JsonConverter(typeof(System.Text.Json.Serialization.JsonStringEnumConverter<CategoryDeductibilitySource>))]

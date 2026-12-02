@@ -133,6 +133,24 @@ public sealed class PfaSettingsAndRulesTests : IDisposable
             .Error.Code.ShouldBe("Accounting.PfaReadOnly");
     }
 
+    /// <summary>Domiciliul fiscal din antetul declarațiilor: strada și localitatea sunt obligatorii, spațiile se curăță.</summary>
+    [Fact]
+    public async Task The_fiscal_address_is_saved_on_the_pfa()
+    {
+        var handler = new UpdatePfaAddressCommandHandler(_db, User());
+
+        (await handler.Handle(new UpdatePfaAddressCommand(_ion, new PfaAddressDto(" ", "1", "Cluj", null)), CancellationToken.None))
+            .Error.Code.ShouldBe("Accounting.AddressIncomplete");
+        PfaAccountingSettingsDto saved = (await handler.Handle(
+            new UpdatePfaAddressCommand(_ion, new PfaAddressDto("  Str.  Florilor ", "12", "Cluj-Napoca", " ")), CancellationToken.None)).Value;
+
+        saved.Address.ShouldBe(new PfaAddressDto("Str. Florilor", "12", "Cluj-Napoca", null));
+        (await _db.PfaRegistrations.SingleAsync(p => p.Id == _ion)).City.ShouldBe("Cluj-Napoca");
+        (await _db.AuditLogs.CountAsync(a => a.Action == "ADDRESS")).ShouldBe(1);
+        (await handler.Handle(new UpdatePfaAddressCommand(_stefan, new PfaAddressDto("Str. A", null, "Iași", null)), CancellationToken.None))
+            .Error.Code.ShouldBe("Accounting.PfaReadOnly");
+    }
+
     [Fact]
     public async Task A_new_vehicle_deductibility_reapplies_to_open_expenses()
     {

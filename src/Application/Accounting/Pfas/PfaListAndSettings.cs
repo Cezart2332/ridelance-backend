@@ -321,7 +321,11 @@ internal static class PfaSettings
     /// <summary>Valorile de azi și istoricul, cu „valabil până la” derivat din intrarea următoare.</summary>
     public static async Task<PfaAccountingSettingsDto?> BuildAsync(IApplicationDbContext db, Guid pfaId, CancellationToken cancellationToken)
     {
-        if (!await db.PfaRegistrations.AnyAsync(p => p.Id == pfaId, cancellationToken))
+        PfaAddressDto? address = await db.PfaRegistrations.AsNoTracking()
+            .Where(p => p.Id == pfaId)
+            .Select(p => new PfaAddressDto(p.Street, p.Number, p.City, p.County))
+            .SingleOrDefaultAsync(cancellationToken);
+        if (address is null)
         {
             return null;
         }
@@ -401,6 +405,59 @@ internal static class PfaSettings
             vehicle,
             summary.Cash,
             history,
-            categories);
+            categories,
+            address);
     }
+}
+
+/// <summary><c>PUT /accounting/pfas/{pfaId}/address</c> — <c>{ street, number, city, county }</c>: domiciliul fiscal din declarații.</summary>
+public sealed record UpdatePfaAddressCommand(Guid PfaId, PfaAddressDto Address) : ICommand<PfaAccountingSettingsDto>;
+
+internal sealed class UpdatePfaAddressCommandHandler(IApplicationDbContext db, IUserContext userContext)
+    : ICommandHandler<UpdatePfaAddressCommand, PfaAccountingSettingsDto>
+{
+    private const int MaxLength = 200;
+
+    private static readonly Error Incomplete = Error.Problem("Accounting.AddressIncomplete", "Completează strada și localitatea.");
+    private static readonly Error TooLong = Error.Problem("Accounting.AddressTooLong", $"Un câmp al adresei are cel mult {MaxLength} de caractere.");
+
+    public async Task<Result<PfaAccountingSettingsDto>> Handle(UpdatePfaAddressCommand command, CancellationToken cancellationToken)
+    {
+        PfaAddressDto input = command.Address;
+        string? street = Clean(input.Street);
+        string? number = Clean(input.Number);
+        string? city = Clean(input.City);
+        string? county = Clean(input.County);
+        if (street is null || city is null)
+        {
+            return Result.Failure<PfaAccountingSettingsDto>(Incomplete);
+        }
+
+        if (new[] { street, number, city, county }.Any(part => part?.Length > MaxLength))
+        {
+            return Result.Failure<PfaAccountingSettingsDto>(TooLong);
+        }
+
+        Domain.PfaRegistrations.PfaRegistration? pfa = await db.PfaRegistrations.SingleOrDefaultAsync(p => p.Id == command.PfaId, cancellationToken);
+        if (pfa is null)
+        {
+            return Result.Failure<PfaAccountingSettingsDto>(AccountingErrors.PfaNotFound);
+        }
+
+        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, command.PfaId, string.Empty, cancellationToken);
+        if (writable.IsFailure)
+        {
+            return Result.Failure<PfaAccountingSettingsDto>(writable.Error);
+        }
+
+        var before = new PfaAddressDto(pfa.Street, pfa.Number, pfa.City, pfa.County);
+        (pfa.Street, pfa.Number, pfa.City, pfa.County) = (street, number, city, county);
+        AccountingAudit.Record(
+            db, command.PfaId, nameof(Domain.PfaRegistrations.PfaRegistration), pfa.Id, "ADDRESS",
+            before, new PfaAddressDto(street, number, city, county), null, userContext.UserId);
+        await db.SaveChangesAsync(cancellationToken);
+        return (await PfaSettings.BuildAsync(db, command.PfaId, cancellationToken))!;
+    }
+
+    private static string? Clean(string? value) => string.IsNullOrWhiteSpace(value) ? null : string.Join(' ', value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 }
