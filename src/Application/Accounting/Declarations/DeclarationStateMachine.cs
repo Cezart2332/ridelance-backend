@@ -13,11 +13,12 @@ internal static class DeclarationStateMachine
     public static readonly IReadOnlyDictionary<DeclarationStatus, DeclarationStatus[]> Transitions = new Dictionary<DeclarationStatus, DeclarationStatus[]>
     {
         [DeclarationStatus.Draft] = [DeclarationStatus.Generated],
-        [DeclarationStatus.Generated] = [DeclarationStatus.Validated, DeclarationStatus.ValidationFailed],
+        // Până la depunere, declarația se poate regenera oricând (înapoi în GENERATED, cu validarea de la capăt).
+        [DeclarationStatus.Generated] = [DeclarationStatus.Validated, DeclarationStatus.ValidationFailed, DeclarationStatus.Generated],
         [DeclarationStatus.ValidationFailed] = [DeclarationStatus.Generated],
-        [DeclarationStatus.Validated] = [DeclarationStatus.ReadyToSign],
-        [DeclarationStatus.ReadyToSign] = [DeclarationStatus.Signed],
-        [DeclarationStatus.Signed] = [DeclarationStatus.Submitted],
+        [DeclarationStatus.Validated] = [DeclarationStatus.ReadyToSign, DeclarationStatus.Generated],
+        [DeclarationStatus.ReadyToSign] = [DeclarationStatus.Signed, DeclarationStatus.Generated],
+        [DeclarationStatus.Signed] = [DeclarationStatus.Submitted, DeclarationStatus.Generated],
         [DeclarationStatus.Submitted] = [DeclarationStatus.IndexReceived, DeclarationStatus.Accepted, DeclarationStatus.Rejected],
         [DeclarationStatus.IndexReceived] = [DeclarationStatus.Accepted, DeclarationStatus.Rejected],
         // Din ACCEPTED versiunea nu se mai mișcă: corecția e o versiune nouă, RECTIFICATIVE.
@@ -33,7 +34,12 @@ internal static class DeclarationStateMachine
         [DeclarationAction.MarkSubmitted] = [DeclarationStatus.Signed],
         [DeclarationAction.MarkRejected] = [DeclarationStatus.Submitted, DeclarationStatus.IndexReceived],
         [DeclarationAction.RecordIndex] = [DeclarationStatus.Submitted],
-        [DeclarationAction.Regenerate] = [DeclarationStatus.ValidationFailed, DeclarationStatus.Rejected],
+        // După depunere, ANAF are XML-ul: corecția vine din recipisă (REJECTED) sau ca rectificativă.
+        [DeclarationAction.Regenerate] =
+        [
+            DeclarationStatus.Generated, DeclarationStatus.ValidationFailed, DeclarationStatus.Validated,
+            DeclarationStatus.ReadyToSign, DeclarationStatus.Signed, DeclarationStatus.Rejected,
+        ],
     };
 
     public static bool CanTransition(DeclarationStatus from, DeclarationStatus to) =>

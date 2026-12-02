@@ -528,7 +528,6 @@ public sealed class MonthProcessingTests : IDisposable
         Guid d100 = await IonVersion(DeclarationType.D100);
 
         (await Transition(d100, DeclarationAction.MarkSigned)).Error.Description.ShouldBe("Acțiunea MARK_SIGNED nu e permisă din statusul GENERATED.");
-        (await Transition(d100, DeclarationAction.Regenerate)).Error.Code.ShouldBe("Accounting.InvalidTransition");
         (await Receipt(d100, null)).Error.Description.ShouldBe("Recipisa se încarcă doar pe o declarație depusă.");
         Guid declarationId = (await _db.DeclarationVersions.SingleAsync(v => v.Id == d100)).DeclarationId;
         (await Rectify(declarationId, "Corecție")).Error.Description.ShouldBe("Rectificativa se creează doar dintr-o versiune cu recipisă validă.");
@@ -543,6 +542,27 @@ public sealed class MonthProcessingTests : IDisposable
         Result<DeclarationVersionDto> text = await new UploadDeclarationReceiptCommandHandler(_db, User(), Actions())
             .Handle(new UploadDeclarationReceiptCommand(d100, new ReceiptFile("recipisa.txt", "text/plain", [1]), null), CancellationToken.None);
         text.Error.Code.ShouldBe("Accounting.ReceiptFileType");
+    }
+
+    /// <summary>Până la depunere, orice pas se poate regenera; după depunere, nu (recipisa sau rectificativa).</summary>
+    [Fact]
+    public async Task Every_step_before_submission_can_be_regenerated()
+    {
+        await GenerateIon();
+        Guid d301 = await IonVersion(DeclarationType.D301);
+
+        (await Transition(d301, DeclarationAction.Regenerate)).Value.Status.ShouldBe(DeclarationStatus.Generated);
+        (await Transition(d301, DeclarationAction.Validate)).Value.Status.ShouldBe(DeclarationStatus.ReadyToSign);
+        (await Transition(d301, DeclarationAction.Regenerate)).Value.Status.ShouldBe(DeclarationStatus.Generated);
+        await Transition(d301, DeclarationAction.Validate);
+        await Transition(d301, DeclarationAction.MarkSigned);
+        DeclarationVersionDto regenerated = (await Transition(d301, DeclarationAction.Regenerate)).Value;
+        (regenerated.Status, regenerated.VersionNo).ShouldBe((DeclarationStatus.Generated, 1));
+
+        await Transition(d301, DeclarationAction.Validate);
+        await Transition(d301, DeclarationAction.MarkSigned);
+        await Transition(d301, DeclarationAction.MarkSubmitted);
+        (await Transition(d301, DeclarationAction.Regenerate)).Error.Code.ShouldBe("Accounting.InvalidTransition");
     }
 
     [Fact]
