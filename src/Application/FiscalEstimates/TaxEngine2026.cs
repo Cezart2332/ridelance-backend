@@ -13,13 +13,16 @@ public interface ITaxEngine
 /// <remarks>
 /// Fiecare componentă finală se rotunjește la <see cref="TaxInput.Decimals"/> (la leu în declarații), <see cref="MidpointRounding.AwayFromZero"/>;
 /// impozitul se calculează din CAS și CASS deductibilă deja rotunjite. De confirmat de specialist.
-/// TVA-ul intracomunitar e o estimare (<see cref="PlatformVat"/>) și intră în suma de pus deoparte;
-/// impozitul nerezidenților nu intră.
+/// TVA-ul intracomunitar și impozitul pe veniturile nerezidenților (<see cref="PlatformTaxes"/>) sunt
+/// estimări din comisioane și intră în suma de pus deoparte.
 /// </remarks>
 public sealed class TaxEngine2026 : ITaxEngine
 {
     /// <summary>Cota TVA când tabelul de cote nu are una valabilă la data calculului.</summary>
     public const decimal DefaultVatRate = 0.21m;
+
+    /// <summary>Impozitul pe veniturile nerezidenților, reținut din comisionul Bolt (D100).</summary>
+    public const decimal NonResidentRate = 0.02m;
 
     private static readonly IReadOnlyDictionary<string, object?> NoBreakdown = new Dictionary<string, object?>();
 
@@ -69,7 +72,12 @@ public sealed class TaxEngine2026 : ITaxEngine
         (ComponentResult cass, decimal cassDeductible) = Cass(n, flags, parameters, input.Decimals);
         ComponentResult tax = IncomeTax(n, cas, cassDeductible, flags, parameters, input.Decimals);
 
-        return Finish(input, parameters, [cas, cass, tax], PlatformVat(projection.CommissionAnnualEstimated ?? 0, input.VatRate, input.Decimals), warnings);
+        return Finish(
+            input,
+            parameters,
+            [cas, cass, tax],
+            PlatformTaxes(projection.CommissionAnnualEstimated ?? 0, projection.BoltCommissionAnnualEstimated ?? 0, input.VatRate, input.Decimals),
+            warnings);
     }
 
     /// <summary>
@@ -77,18 +85,34 @@ public sealed class TaxEngine2026 : ITaxEngine
     /// datorează TVA pe el (taxare inversă, D301). Cel real vine din facturile de comision, în
     /// declarațiile lunare.
     /// </summary>
-    private static ComponentResult PlatformVat(decimal platformCommission, decimal vatRate, int decimals)
+    /// <remarks>
+    /// Pe comisionul Bolt (prestator din Estonia) PFA-ul reține și impozitul nerezidenților,
+    /// <see cref="NonResidentRate"/> din comision.
+    /// </remarks>
+    private static List<ComponentResult> PlatformTaxes(decimal platformCommission, decimal boltCommission, decimal vatRate, int decimals)
     {
         decimal commission = Math.Max(0, platformCommission);
-        return Estimated(TaxComponents.PlatformTaxes, Round(commission * vatRate, decimals), new Dictionary<string, object?>
-        {
-            ["commission"] = commission,
-            ["vatRate"] = vatRate,
-        });
+        decimal bolt = Math.Max(0, boltCommission);
+        return
+        [
+            Estimated(TaxComponents.PlatformTaxes, Round(commission * vatRate, decimals), new Dictionary<string, object?>
+            {
+                ["commission"] = commission,
+                ["vatRate"] = vatRate,
+            }),
+            Estimated(TaxComponents.NonResidentTax, Round(bolt * NonResidentRate, decimals), new Dictionary<string, object?>
+            {
+                ["boltCommission"] = bolt,
+                ["rate"] = NonResidentRate,
+            }),
+        ];
     }
 
-    private static ComponentResult Platform(string status, string? reason, IReadOnlyList<string> missing) =>
-        new(TaxComponents.PlatformTaxes, status, null, reason, missing, NoBreakdown);
+    private static List<ComponentResult> Platform(string status, string? reason, IReadOnlyList<string> missing) =>
+    [
+        new(TaxComponents.PlatformTaxes, status, null, reason, missing, NoBreakdown),
+        new(TaxComponents.NonResidentTax, status, null, reason, missing, NoBreakdown),
+    ];
 
     /// <summary>
     /// CAS: 0 sub 12 salarii minime, apoi pe baza de 12 sau 24 de salarii (art. 148). Pensionarul
@@ -219,14 +243,14 @@ public sealed class TaxEngine2026 : ITaxEngine
         TaxInput input,
         TaxYearParameters? parameters,
         List<ComponentResult> three,
-        ComponentResult platformTaxes,
+        List<ComponentResult> platformTaxes,
         IReadOnlyList<string> warnings)
     {
-        // TVA-ul intră în sumă doar lângă celelalte: singur, fără CAS/CASS/impozit, nu e o rezervă.
+        // Taxele din comisioane intră în sumă doar lângă celelalte: singure, fără CAS/CASS/impozit, nu sunt o rezervă.
         var known = three.Where(c => c.Status == TaxStatuses.Estimated).ToList();
-        if (known.Count > 0 && platformTaxes.Status == TaxStatuses.Estimated)
+        if (known.Count > 0)
         {
-            known.Add(platformTaxes);
+            known.AddRange(platformTaxes.Where(c => c.Status == TaxStatuses.Estimated));
         }
 
         var missing = three.Where(c => c.Status != TaxStatuses.Estimated).Select(c => c.Component).ToList();
@@ -264,7 +288,7 @@ public sealed class TaxEngine2026 : ITaxEngine
                 assumedZero);
         }
 
-        return new TaxResult(parameters?.RuleVersion, [.. three, platformTaxes], reserve, warnings, input.Projection);
+        return new TaxResult(parameters?.RuleVersion, [.. three, .. platformTaxes], reserve, warnings, input.Projection);
     }
 
     private static List<ComponentResult> AllThree(string status, string? reason, IReadOnlyList<string> missing) =>

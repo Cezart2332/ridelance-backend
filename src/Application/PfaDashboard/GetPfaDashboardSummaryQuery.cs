@@ -449,7 +449,7 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
             return null;
         }
 
-        decimal taxes = (toDate.Cas ?? 0) + (toDate.Cass ?? 0) + (toDate.IncomeTax ?? 0) + (toDate.Vat ?? 0);
+        decimal taxes = (toDate.Cas ?? 0) + (toDate.Cass ?? 0) + (toDate.IncomeTax ?? 0) + (toDate.Vat ?? 0) + (toDate.NonResidentTax ?? 0);
         return toDate.Net > 0 ? taxes / toDate.Net : 0;
     }
 

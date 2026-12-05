@@ -10,7 +10,8 @@ namespace Application.FiscalEstimates;
 /// <param name="Fees">Tot comisionul, cheltuială deductibilă: se scade din brut.</param>
 /// <param name="UberFees">Partea Uber: venitul Uber din CSV e deja fără ea, deci brutul o primește înapoi.</param>
 /// <param name="VatBase">Baza TVA-ului intracomunitar: comisionul, sau 25% din încasări unde nu-l știm.</param>
-public sealed record PlatformMonthFees(decimal Fees, decimal UberFees, decimal VatBase)
+/// <param name="BoltFees">Comisionul Bolt: baza impozitului pe veniturile nerezidenților.</param>
+public sealed record PlatformMonthFees(decimal Fees, decimal UberFees, decimal VatBase, decimal BoltFees = 0)
 {
     public static readonly PlatformMonthFees None = new(0, 0, 0);
 }
@@ -62,7 +63,7 @@ public static class PlatformFees
 
             decimal uberFees = uber[month].Sum();
             decimal uberVat = uberFees > 0 ? uberFees : Math.Round(uberIncome * BoltCommission.Rate, 2, MidpointRounding.AwayFromZero);
-            return new PlatformMonthFees(bolt + uberFees, uberFees, bolt + uberVat);
+            return new PlatformMonthFees(bolt + uberFees, uberFees, bolt + uberVat, bolt);
         });
     }
 }

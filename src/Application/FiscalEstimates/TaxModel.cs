@@ -25,6 +25,7 @@ public static class TaxComponents
     public const string IncomeTax = "INCOME_TAX";
     public const string Reserve = "RESERVE";
     public const string PlatformTaxes = "PLATFORM_TAXES";
+    public const string NonResidentTax = "NON_RESIDENT_TAX";
 }
 
 public static class TaxStatuses
@@ -87,6 +88,7 @@ public sealed record ProfileFlags
 /// <param name="UncoveredWeeks">Câte săptămâni are perioada fără date.</param>
 /// <param name="CommissionAnnualEstimated">Comisionul platformelor estimat pe an: baza TVA-ului intracomunitar.</param>
 /// <param name="GrossAnnualEstimated">Brutul estimat pe an, înainte de comision și cheltuieli.</param>
+/// <param name="BoltCommissionAnnualEstimated">Comisionul Bolt estimat pe an: baza impozitului pe veniturile nerezidenților.</param>
 public sealed record IncomeProjection(
     decimal? NetAnnualEstimated,
     string? UnavailableReason,
@@ -98,7 +100,8 @@ public sealed record IncomeProjection(
     string? UncoveredPeriod = null,
     decimal UncoveredWeeks = 0,
     decimal? CommissionAnnualEstimated = null,
-    decimal? GrossAnnualEstimated = null);
+    decimal? GrossAnnualEstimated = null,
+    decimal? BoltCommissionAnnualEstimated = null);
 
 /// <summary>Tot ce intră în motor, imutabil. Nicio dată nu se citește din afara lui.</summary>
 /// <param name="Decimals">0 pentru declarații și fișa contabilă (la leu), 2 pentru estimările clientului.</param>

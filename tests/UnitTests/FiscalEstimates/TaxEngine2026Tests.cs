@@ -296,6 +296,19 @@ public sealed class TaxEngine2026Tests
         r.Reserve.AnnualEstimated.ShouldBe(4_230 + 1_050);
     }
 
+    /// <summary>Impozitul nerezidenților: 2% din comisionul Bolt, adăugat la suma de pus deoparte.</summary>
+    [Fact]
+    public void Impozitul_nerezidentilor_e_2_la_suta_din_comisionul_Bolt()
+    {
+        var projection = new IncomeProjection(20_000, null, [], 20_000, 1000, 8, 10, CommissionAnnualEstimated: 5_000, BoltCommissionAnnualEstimated: 3_000);
+        TaxResult r = Engine.Calculate(new TaxInput(projection, new ProfileFlags(), 0, null, 10), P2026);
+
+        ComponentResult nonResident = C(r, TaxComponents.NonResidentTax);
+        nonResident.Status.ShouldBe(TaxStatuses.Estimated);
+        nonResident.Amount.ShouldBe(60);
+        r.Reserve.AnnualEstimated.ShouldBe(4_230 + 1_050 + 60);
+    }
+
     [Fact]
     public void TVA_platit_se_scade_din_ce_e_de_pus_deoparte()
     {

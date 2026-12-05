@@ -35,6 +35,7 @@ public sealed record EstimatedProjectionResponse(
 /// </summary>
 /// <param name="Vat">TVA-ul intracomunitar, pe comisionul platformelor.</param>
 /// <param name="CassMinimumBase">Baza minimă legală a CASS, când netul e sub ea; altfel <c>null</c>.</param>
+/// <param name="NonResidentTax">Impozitul nerezidenților, pe comisionul Bolt.</param>
 public sealed record EstimatedTaxesColumnResponse(
     decimal Income,
     decimal Expenses,
@@ -44,7 +45,8 @@ public sealed record EstimatedTaxesColumnResponse(
     decimal? IncomeTax,
     decimal? Vat,
     decimal? Total,
-    decimal? CassMinimumBase);
+    decimal? CassMinimumBase,
+    decimal? NonResidentTax = null);
 
 /// <summary>Cifrele contabile de până azi, din fișa contabilă: fără API și fără proiecție.</summary>
 public sealed record AccountingFiguresResponse(decimal? GrossIncome, decimal Expenses, decimal? NetIncome);

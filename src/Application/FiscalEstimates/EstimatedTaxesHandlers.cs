@@ -301,7 +301,7 @@ internal static class EstimatedTaxesMapping
     }
 
     private static readonly string[] Order =
-        [TaxComponents.Cas, TaxComponents.Cass, TaxComponents.IncomeTax, TaxComponents.PlatformTaxes];
+        [TaxComponents.Cas, TaxComponents.Cass, TaxComponents.IncomeTax, TaxComponents.PlatformTaxes, TaxComponents.NonResidentTax];
 
     private sealed record ReserveExtras(
         decimal? Weekly,
@@ -424,6 +424,8 @@ internal static class EstimatedTaxesMapping
         Assumptions? assumptions = JsonSerializer.Deserialize<Assumptions>(latest.AssumptionsJson, FiscalProfileService.Json);
 
         var components = Order
+            // Rulările de dinainte de impozitul nerezidenților nu-l au: lipsa lui nu e o eroare.
+            .Where(name => name != TaxComponents.NonResidentTax || latest.Calculations.Any(c => c.Component == name))
             .Select(name =>
             {
                 FiscalCalculation? row = latest.Calculations.FirstOrDefault(c => c.Component == name);
@@ -490,7 +492,7 @@ internal static class EstimatedTaxesMapping
         decimal net = snapshot.GrossIncomeYtd - snapshot.DeductibleExpensesYtd;
         TaxResult result = new TaxEngine2026().Calculate(
             new TaxInput(
-                new IncomeProjection(net, null, [], net, null, 0, 0, CommissionAnnualEstimated: snapshot.PlatformCommissionYtd),
+                new IncomeProjection(net, null, [], net, null, 0, 0, CommissionAnnualEstimated: snapshot.PlatformCommissionYtd, BoltCommissionAnnualEstimated: snapshot.BoltCommissionYtd),
                 ProfileFlagsMapper.Map(FiscalProfileLabels.Answers(answersJson), false),
                 0,
                 null,
@@ -535,9 +537,10 @@ internal static class EstimatedTaxesMapping
         decimal? cass = amount(TaxComponents.Cass);
         decimal? tax = amount(TaxComponents.IncomeTax);
         decimal? vat = amount(TaxComponents.PlatformTaxes);
-        // Un total cu o componentă lipsă ar părea complet.
-        decimal? total = cas + cass + tax + vat;
-        return new EstimatedTaxesColumnResponse(gross, gross - net, net, cas, cass, tax, vat, total, cassMinimumBase);
+        decimal? nonResident = amount(TaxComponents.NonResidentTax);
+        // Un total cu o componentă lipsă ar părea complet. Rulările vechi n-au impozitul nerezidenților: acolo e 0.
+        decimal? total = cas + cass + tax + vat + (nonResident ?? 0);
+        return new EstimatedTaxesColumnResponse(gross, gross - net, net, cas, cass, tax, vat, total, cassMinimumBase, nonResident);
     }
 
     private static FinancialSnapshot? ReadSnapshot(FiscalEstimateRun run)

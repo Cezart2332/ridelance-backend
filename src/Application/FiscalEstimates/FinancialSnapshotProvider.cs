@@ -69,14 +69,15 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
                 // împărțirea cash/card, totalul acela — niciodată amândouă. Brut: Uber primește comisionul înapoi.
                 incomes.Where(i => i.Month == month).Sum(i => i.ComputeVenitTotal()) + fees[month].UberFees,
                 expenses.Where(e => e.Month == month).Sum(e => e.Amount) + depreciation.Where(e => e.Month == month).Sum(e => e.Amount) + fees[month].Fees,
-                fees[month].VatBase))
+                fees[month].VatBase,
+                fees[month].BoltFees))
             .ToList();
 
         // Luna trecută de contabil pentru perioada de dinainte de RIDElance e totalul ei: înlocuiește
         // ce avem din platforme, nu se adună peste. TVA-ul acelor luni l-a declarat contabilul de
         // atunci: baza TVA-ului estimat rămâne doar ce s-a încasat prin RIDElance.
         var months = platformMonths
-            .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses, m.PlatformCommission) : m)
+            .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses, m.PlatformCommission, m.BoltCommission) : m)
             .ToList();
 
         decimal recordedPayments = await AnnualTaxPaymentsAsync(context, pfa.Id, year, cancellationToken);

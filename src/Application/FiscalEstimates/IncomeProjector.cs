@@ -6,7 +6,8 @@ namespace Application.FiscalEstimates;
 /// <param name="Income">Brut: ce a plătit pasagerul, înainte de comision.</param>
 /// <param name="Expenses">Cheltuielile deductibile, cu tot cu comisionul platformelor.</param>
 /// <param name="PlatformCommission">Comisionul platformelor: baza TVA-ului intracomunitar estimat.</param>
-public sealed record MonthFigures(int Month, decimal Income, decimal Expenses, decimal PlatformCommission = 0);
+/// <param name="BoltCommission">Partea Bolt din comision: baza impozitului pe veniturile nerezidenților.</param>
+public sealed record MonthFigures(int Month, decimal Income, decimal Expenses, decimal PlatformCommission = 0, decimal BoltCommission = 0);
 
 /// <summary>
 /// Snapshotul financiar pe care rulează motorul (spec §4.1). Venitul vine din evidența lunară a
@@ -29,6 +30,7 @@ public sealed record FinancialSnapshot(
 {
     public decimal GrossIncomeYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.Income);
     public decimal PlatformCommissionYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.PlatformCommission);
+    public decimal BoltCommissionYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => m.BoltCommission);
     /// <summary>Cheltuielile anului, niciodată negative: netul realizat nu poate depăși venitul (QA 12).</summary>
     public decimal DeductibleExpensesYtd => Months.Where(m => m.Month <= AsOf.Month).Sum(m => Math.Max(0, m.Expenses));
 }
@@ -103,6 +105,7 @@ public static class IncomeProjector
         decimal weeklyAverage = sample.Net / representativeDays * 7m;
         decimal netAnnual = netRealized + weeklyAverage * weeksRemaining;
         decimal commissionAnnual = snapshot.PlatformCommissionYtd + sample.Commission / representativeDays * 7m * weeksRemaining;
+        decimal boltCommissionAnnual = snapshot.BoltCommissionYtd + sample.BoltCommission / representativeDays * 7m * weeksRemaining;
         decimal grossAnnual = snapshot.GrossIncomeYtd + sample.Gross / representativeDays * 7m * weeksRemaining;
 
         return new IncomeProjection(
@@ -116,7 +119,8 @@ public static class IncomeProjector
             uncoveredPeriod,
             Math.Round(uncoveredWeeks, 1, MidpointRounding.AwayFromZero),
             Math.Round(commissionAnnual, 2, MidpointRounding.AwayFromZero),
-            Math.Round(grossAnnual, 2, MidpointRounding.AwayFromZero));
+            Math.Round(grossAnnual, 2, MidpointRounding.AwayFromZero),
+            Math.Round(boltCommissionAnnual, 2, MidpointRounding.AwayFromZero));
     }
 
     /// <summary>Zilele reprezentative și ce s-a încasat în ele.</summary>
@@ -125,6 +129,7 @@ public static class IncomeProjector
         public decimal Net { get; set; }
         public decimal Gross { get; set; }
         public decimal Commission { get; set; }
+        public decimal BoltCommission { get; set; }
         public int Days { get; set; }
     }
 
@@ -149,6 +154,7 @@ public static class IncomeProjector
         sample.Net += figures.Income - figures.Expenses;
         sample.Gross += figures.Income;
         sample.Commission += figures.PlatformCommission;
+        sample.BoltCommission += figures.BoltCommission;
         sample.Days += monthEnd.DayNumber - from.DayNumber + 1;
         return true;
     }

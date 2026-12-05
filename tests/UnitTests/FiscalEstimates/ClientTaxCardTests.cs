@@ -49,10 +49,10 @@ public sealed class ClientTaxCardTests : IDisposable
 
         EstimatedTaxesResponse card = await Card();
 
-        card.ToDate.ShouldBe(new EstimatedTaxesColumnResponse(3_514.72m, 878.68m, 2_636.04m, 0, 2_430, 237.24m, 184.52m, 2_851.76m, 24_300));
+        card.ToDate.ShouldBe(new EstimatedTaxesColumnResponse(3_514.72m, 878.68m, 2_636.04m, 0, 2_430, 237.24m, 184.52m, 2_869.33m, 24_300, 17.57m));
         // 30 de zile de activitate, 30 rămase: anul întreg e dublul.
-        card.FullYear.ShouldBe(new EstimatedTaxesColumnResponse(7_029.44m, 1_757.36m, 5_272.08m, 0, 2_430, 474.49m, 369.05m, 3_273.54m, 24_300));
-        card.Reserve!.Total.ShouldBe(3_273.54m);
+        card.FullYear.ShouldBe(new EstimatedTaxesColumnResponse(7_029.44m, 1_757.36m, 5_272.08m, 0, 2_430, 474.49m, 369.05m, 3_308.69m, 24_300, 35.15m));
+        card.Reserve!.Total.ShouldBe(3_308.69m);
     }
 
     [Fact]
@@ -66,10 +66,10 @@ public sealed class ClientTaxCardTests : IDisposable
         summary.Kpis.NetEarnings.Value.ShouldBe(2_636.04m);
         summary.Kpis.PlatformFees.Value.ShouldBe(878.68m);
         PfaRealProfitResponse profit = summary.RealProfit!;
-        profit.EstimatedTaxes.ShouldBe(2_851.76m);
+        profit.EstimatedTaxes.ShouldBe(2_869.33m);
         profit.EstimatedTaxes.ShouldBe(card.ToDate!.Total!.Value);
         // Minimul de CASS al anului e mai mare decât netul de până acum.
-        profit.Value.ShouldBe(-215.72m);
+        profit.Value.ShouldBe(-233.29m);
     }
 
     /// <summary>O perioadă mai scurtă ia din taxele de până azi partea netului ei.</summary>
