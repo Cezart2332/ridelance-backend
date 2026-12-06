@@ -84,6 +84,19 @@ internal sealed class AnafEFacturaClient(HttpClient http, IOptions<AnafOAuthOpti
 
     public async Task<Result<EFacturaPage>> ListMessagesAsync(string accessToken, string cif, DateTime fromUtc, DateTime toUtc, int page, CancellationToken cancellationToken)
     {
+        // ANAF refuză un endTime egal cu momentul cererii („nu poate in viitor”), iar ceasul lor
+        // poate fi puțin în urma noastră: capătul intervalului stă cu un minut în trecut.
+        DateTime latest = DateTime.UtcNow.AddMinutes(-1);
+        if (toUtc > latest)
+        {
+            toUtc = latest;
+        }
+
+        if (fromUtc >= toUtc)
+        {
+            fromUtc = toUtc.AddMinutes(-1);
+        }
+
         string url = string.Create(
             CultureInfo.InvariantCulture,
             $"{Settings.EFacturaBaseUrl}/listaMesajePaginatieFactura?startTime={new DateTimeOffset(fromUtc).ToUnixTimeMilliseconds()}&endTime={new DateTimeOffset(toUtc).ToUnixTimeMilliseconds()}&cif={Uri.EscapeDataString(cif)}&pagina={page}");

@@ -412,21 +412,23 @@ public sealed class RidelanceInvoicingTests : IDisposable
 
     // ---- configurarea ----
 
-    /// <summary>O serie goală oprește facturarea; docker-compose pune implicit RLN.</summary>
+    /// <summary>Fără nimic setat, sau cu valorile vechi din .env, facturarea și SPV-ul pornesc singure.</summary>
     [Fact]
-    public void Empty_series_turns_invoicing_off()
+    public void Invoicing_and_spv_are_on_without_settings()
     {
-        RidelanceInvoiceOptions options = Bind(new() { ["Series"] = "", ["FirstNumber"] = "1", ["StartDate"] = "", ["SendToSpv"] = "false" });
+        RidelanceInvoiceOptions empty = Bind(new() { ["FirstNumber"] = "1" });
+        (empty.Enabled, empty.Series, empty.SendToSpv, empty.Cui).ShouldBe((true, "RLN", true, "51787316"));
 
-        (options.Enabled, options.StartDate, options.SendToSpv, options.Cui).ShouldBe((false, null, false, "51787316"));
+        RidelanceInvoiceOptions legacy = Bind(new() { ["Series"] = "", ["FirstNumber"] = "1", ["StartDate"] = "", ["SendToSpv"] = "false" });
+        (legacy.Enabled, legacy.Series, legacy.StartDate, legacy.SendToSpv).ShouldBe((true, "RLN", null, true));
     }
 
     [Fact]
     public void Settings_are_read_from_the_environment()
     {
-        RidelanceInvoiceOptions options = Bind(new() { ["Series"] = "RLN", ["FirstNumber"] = "10", ["StartDate"] = "2026-12-01", ["SendToSpv"] = "true" });
+        RidelanceInvoiceOptions options = Bind(new() { ["Series"] = "RLN", ["FirstNumber"] = "10", ["StartDate"] = "2026-12-01", ["ManualSpv"] = "true" });
 
-        (options.Enabled, options.FirstNumber, options.StartDate, options.SendToSpv).ShouldBe((true, 10, new DateOnly(2026, 12, 1), true));
+        (options.Enabled, options.FirstNumber, options.StartDate, options.SendToSpv).ShouldBe((true, 10, new DateOnly(2026, 12, 1), false));
     }
 
     private static RidelanceInvoiceOptions Bind(Dictionary<string, string?> values) =>
@@ -463,7 +465,7 @@ public sealed class RidelanceInvoicingTests : IDisposable
 
     private static string Value(XDocument xml, string name) => xml.Descendants().First(e => e.Name.LocalName == name).Value;
 
-    private static RidelanceInvoiceOptions Settings(bool sendToSpv = true) => new() { Series = "RLN", SendToSpv = sendToSpv };
+    private static RidelanceInvoiceOptions Settings(bool sendToSpv = true) => new() { Series = "RLN", ManualSpv = !sendToSpv };
 
     private Guid Payment(long bani = 13_900, PaymentStatus status = PaymentStatus.Succeeded)
     {

@@ -1,24 +1,35 @@
 namespace Application.Payments.Invoicing;
 
 /// <summary>
-/// Facturarea proprie a RIDElance (secțiunea <c>RidelanceInvoicing</c>). Seria e RLN; fără serie nu
-/// se emite nicio factură. Prin Oblio nu se mai emite.
+/// Facturarea proprie a RIDElance (secțiunea <c>RidelanceInvoicing</c>). Pornită mereu, pe seria RLN,
+/// cu trimitere automată în SPV. Prin Oblio nu se mai emite.
 /// </summary>
 public sealed class RidelanceInvoiceOptions
 {
     public const string SectionName = "RidelanceInvoicing";
 
-    /// <summary>Seria noastră. Trebuie să fie alta decât cea din Oblio: numerele nu se pot suprapune.</summary>
-    public string Series { get; init; } = string.Empty;
+    public const string DefaultSeries = "RLN";
+
+    private readonly string _series = DefaultSeries;
+
+    /// <summary>Seria noastră, RLN dacă nu e dată alta. Alta decât cea din Oblio: numerele nu se suprapun.</summary>
+    public string Series
+    {
+        get => _series;
+        init => _series = string.IsNullOrWhiteSpace(value) ? DefaultSeries : value.Trim();
+    }
 
     /// <summary>Primul număr din serie.</summary>
     public int FirstNumber { get; init; } = 1;
 
     /// <summary>
-    /// Trimite singur în SPV. Oprit, facturile se emit și se trimit pe email, iar în SPV pleacă doar
-    /// cele trimise de mână din admin.
+    /// Doar trimitere de mână din admin. Cheia veche <c>SendToSpv</c> nu se mai citește, ca un
+    /// <c>false</c> rămas într-un .env vechi să nu oprească trimiterea.
     /// </summary>
-    public bool SendToSpv { get; init; }
+    public bool ManualSpv { get; init; }
+
+    /// <summary>Trimite singur în SPV: pornit mereu, în afară de <see cref="ManualSpv"/>.</summary>
+    public bool SendToSpv => !ManualSpv;
 
     /// <summary>
     /// De când prindem din urmă plățile rămase fără factură. Gol: nu se caută. Plățile de dinainte
@@ -36,6 +47,6 @@ public sealed class RidelanceInvoiceOptions
     public string Email { get; init; } = "contact@ridelance.ro";
     public string Website { get; init; } = "www.ridelance.ro";
 
-    /// <summary>Seria e setată, deci facturăm.</summary>
+    /// <summary>Facturăm mereu: seria are întotdeauna o valoare.</summary>
     public bool Enabled => !string.IsNullOrWhiteSpace(Series);
 }

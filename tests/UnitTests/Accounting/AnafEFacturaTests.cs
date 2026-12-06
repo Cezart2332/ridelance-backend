@@ -114,6 +114,22 @@ public sealed class AnafEFacturaTests : IDisposable
         (await client.ListMessagesAsync("t", Cui, from, to, 1, CancellationToken.None)).Value.Error.ShouldBe("Nu aveti drept de inrolare pentru CIF=12345674");
     }
 
+    /// <summary>ANAF refuză un endTime egal cu momentul cererii: capătul stă cu un minut în trecut.</summary>
+    [Fact]
+    public async Task The_list_never_asks_up_to_this_very_moment()
+    {
+        var handler = new Scripted((HttpStatusCode.OK, """{"eroare":"Nu exista mesaje in intervalul selectat","titlu":"Lista Mesaje"}"""));
+        AnafEFacturaClient client = HttpClient(handler);
+        DateTime now = DateTime.UtcNow;
+
+        await client.ListMessagesAsync("t", Cui, now.AddDays(-1), now, 1, CancellationToken.None);
+        DateTime after = DateTime.UtcNow;
+
+        string query = new Uri(handler.Requests[0].Uri).Query;
+        long end = long.Parse(System.Web.HttpUtility.ParseQueryString(query)["endTime"]!, System.Globalization.CultureInfo.InvariantCulture);
+        end.ShouldBeLessThanOrEqualTo(new DateTimeOffset(after.AddMinutes(-1)).ToUnixTimeMilliseconds());
+    }
+
     [Fact]
     public async Task A_download_that_is_not_a_zip_is_the_anaf_error()
     {
