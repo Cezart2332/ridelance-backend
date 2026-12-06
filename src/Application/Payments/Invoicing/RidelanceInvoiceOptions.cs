@@ -1,8 +1,8 @@
 namespace Application.Payments.Invoicing;
 
 /// <summary>
-/// Facturarea proprie a RIDElance (secțiunea <c>RidelanceInvoicing</c>). Fără serie, facturile se
-/// emit în continuare prin Oblio.
+/// Facturarea proprie a RIDElance (secțiunea <c>RidelanceInvoicing</c>). Seria e RLN; fără serie nu
+/// se emite nicio factură. Prin Oblio nu se mai emite.
 /// </summary>
 public sealed class RidelanceInvoiceOptions
 {
@@ -36,6 +36,6 @@ public sealed class RidelanceInvoiceOptions
     public string Email { get; init; } = "contact@ridelance.ro";
     public string Website { get; init; } = "www.ridelance.ro";
 
-    /// <summary>Facturăm noi, nu Oblio.</summary>
+    /// <summary>Seria e setată, deci facturăm.</summary>
     public bool Enabled => !string.IsNullOrWhiteSpace(Series);
 }

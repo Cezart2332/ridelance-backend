@@ -412,9 +412,9 @@ public sealed class RidelanceInvoicingTests : IDisposable
 
     // ---- configurarea ----
 
-    /// <summary>docker-compose trimite variabilele nesetate ca șir gol: atunci facturează Oblio.</summary>
+    /// <summary>O serie goală oprește facturarea; docker-compose pune implicit RLN.</summary>
     [Fact]
-    public void Empty_settings_leave_invoicing_to_oblio()
+    public void Empty_series_turns_invoicing_off()
     {
         RidelanceInvoiceOptions options = Bind(new() { ["Series"] = "", ["FirstNumber"] = "1", ["StartDate"] = "", ["SendToSpv"] = "false" });
 
