@@ -94,7 +94,7 @@ public sealed partial record InvoiceAddress(string Street, string City, string C
         return Spaces().Replace(builder.ToString(), " ").Trim();
     }
 
-    [GeneratedRegex(@"\bSECT(?:OR|ORUL)?\s*([1-6])\b")]
+    [GeneratedRegex(@"\bSEC(?:T(?:OR(?:UL)?)?)?\s*([1-6])\b")]
     private static partial Regex Sector();
 
     [GeneratedRegex(@"^(?:JUDETUL|JUD|MUNICIPIUL|MUN)\s+")]

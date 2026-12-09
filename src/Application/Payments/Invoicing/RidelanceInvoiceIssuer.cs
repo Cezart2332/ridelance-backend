@@ -2,8 +2,10 @@ using System.Globalization;
 using Application.Abstractions.Data;
 using Application.Abstractions.Services;
 using Domain.Companies;
+using Domain.Documents;
 using Domain.Payments;
 using Domain.PfaRegistrations;
+using Domain.PfaRegistrations.CompanyFormation;
 using Domain.Users;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -25,6 +27,14 @@ public sealed class RidelanceInvoiceIssuer(
     IOptions<RidelanceInvoiceOptions> options)
 {
     private static readonly TimeZoneInfo Bucharest = TimeZoneInfo.FindSystemTimeZoneById("Europe/Bucharest");
+
+    /// <summary>Documentele din care se citește domiciliul, ca la precompletarea dosarului.</summary>
+    private static readonly DocumentCategory[] IdentityCategories =
+    [
+        DocumentCategory.CarteIdentitate,
+        DocumentCategory.Buletin,
+        DocumentCategory.CeiReaderPdf,
+    ];
 
     private RidelanceInvoiceOptions Settings => options.Value;
 
@@ -199,9 +209,65 @@ public sealed class RidelanceInvoiceIssuer(
         string? legalName = cui is null ? null : pfa?.LegalName;
         string name = FirstOf(legalName, pfa?.FullName, user is null ? null : UserDisplayName.Of(user)) ?? "Client RIDElance";
         string? street = string.IsNullOrWhiteSpace(pfa?.Street) ? null : $"Str. {pfa.Street} nr. {pfa.Number}".Trim();
-        return await WithRegistryAddressAsync(
+        InvoiceClient client = await WithRegistryAddressAsync(
             new InvoiceClient(name, cui, cui is null ? null : pfa?.RegistryNumber, user?.Email, street, pfa?.City, pfa?.County),
             cancellationToken);
+        return await WithHomeAddressAsync(client, userId, pfa, cancellationToken);
+    }
+
+    /// <summary>
+    /// Domiciliul din buletin, când nici dosarul PFA, nici registrul ANAF n-au dat o adresă: întâi cel
+    /// din dosarul de înființare (poate fi corectat de om), apoi direct ce s-a citit din act.
+    /// </summary>
+    private async Task<InvoiceClient> WithHomeAddressAsync(InvoiceClient client, Guid userId, PfaRegistration? pfa, CancellationToken cancellationToken)
+    {
+        if (InvoiceAddress.Create(client.Address, client.City, client.County) is not null)
+        {
+            return client;
+        }
+
+        foreach (Adresa home in await HomeAddressesAsync(userId, pfa, cancellationToken))
+        {
+            (string? street, string? city, string? county) = HomeAddress.ForInvoice(home);
+            if (InvoiceAddress.Create(street, city, county) is not null)
+            {
+                return client with { Address = street, City = city, County = county };
+            }
+        }
+
+        return client;
+    }
+
+    private async Task<List<Adresa>> HomeAddressesAsync(Guid userId, PfaRegistration? pfa, CancellationToken cancellationToken)
+    {
+        var found = new List<Adresa>();
+        if (pfa is not null)
+        {
+            CompanyFormationRequest? request = await db.CompanyFormationRequests.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.PfaRegistrationId == pfa.Id, cancellationToken);
+            if (request?.Solicitant.Domiciliu is { HasStreetAddress: true } dossier)
+            {
+                found.Add(dossier);
+            }
+        }
+
+        Guid? identityId = await db.Documents.AsNoTracking()
+            .Where(d => d.UserId == userId
+                && d.Status != DocumentStatus.Rejected
+                && !d.AiIdentityMismatch
+                && IdentityCategories.Contains(d.Category))
+            .OrderByDescending(d => d.UploadedAtUtc)
+            .Select(d => (Guid?)d.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (identityId is { } documentId)
+        {
+            List<ExtractedField> fields = await db.ExtractedFields.AsNoTracking()
+                .Where(f => f.DocumentId == documentId && f.FieldKey.StartsWith("DOMICILIU_"))
+                .ToListAsync(cancellationToken);
+            found.Add(HomeAddress.FromFields(fields.Select(f => (f.FieldKey, f.ConfirmedValue ?? f.AiNormalizedValue))));
+        }
+
+        return found;
     }
 
     /// <summary>Adresa din registrul ANAF, când a noastră nu ajunge (de ex. fără sector în București).</summary>

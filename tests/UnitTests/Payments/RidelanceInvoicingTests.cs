@@ -8,8 +8,10 @@ using Application.Accounting.Anaf;
 using Application.Payments.Invoicing;
 using Domain.Accounting;
 using Domain.Companies;
+using Domain.Documents;
 using Domain.Payments;
 using Domain.PfaRegistrations;
+using Domain.PfaRegistrations.CompanyFormation;
 using Domain.Users;
 using Infrastructure.Accounting.Anaf;
 using Infrastructure.Database;
@@ -162,10 +164,100 @@ public sealed class RidelanceInvoicingTests : IDisposable
         _anaf.Uploads.Single().Consumer.ShouldBeTrue();
     }
 
+    [Fact]
+    public async Task Without_a_pfa_address_the_home_address_from_the_id_card_is_used()
+    {
+        await WithoutPfaAddressAsync();
+        IdCard(("DOMICILIU_JUDET", "Jud.CJ"), ("DOMICILIU_LOCALITATE", "Mun.Cluj-Napoca"), ("DOMICILIU_STRADA", "Str. Memorandumului"),
+            ("DOMICILIU_NUMAR", "28"), ("DOMICILIU_APARTAMENT", "5"));
+
+        IssuedInvoice invoice = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+
+        (invoice.ClientAddress, invoice.ClientCity, invoice.ClientCounty, invoice.SpvStatus)
+            .ShouldBe(("Str. Memorandumului nr. 28, ap. 5", "Mun.Cluj-Napoca", "Cluj", InvoiceSpvStatus.Pending));
+    }
+
+    [Fact]
+    public async Task A_bucharest_id_card_keeps_its_sector()
+    {
+        await WithoutPfaAddressAsync();
+        IdCard(("DOMICILIU_JUDET", "Sec.3"), ("DOMICILIU_LOCALITATE", "Mun.București"), ("DOMICILIU_STRADA", "Bd. Unirii"), ("DOMICILIU_NUMAR", "1"),
+            ("DOMICILIU_BLOC", "A2"), ("DOMICILIU_ETAJ", "4"));
+
+        IssuedInvoice invoice = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+
+        invoice.ClientAddress.ShouldBe("Bd. Unirii nr. 1, bl. A2, et. 4");
+        InvoiceAddress.Create(invoice.ClientAddress, invoice.ClientCity, invoice.ClientCounty)
+            .ShouldBe(new InvoiceAddress("Bd. Unirii nr. 1, bl. A2, et. 4", "SECTOR3", "RO-B"));
+    }
+
+    [Fact]
+    public async Task The_address_corrected_in_the_formation_dossier_wins_over_the_ocr()
+    {
+        PfaRegistration pfa = await WithoutPfaAddressAsync();
+        var request = new CompanyFormationRequest { Id = Guid.NewGuid(), PfaRegistrationId = pfa.Id };
+        request.Solicitant.Domiciliu = new Adresa { Judet = "Iași", Localitate = "Iași", Strada = "Str. Lăpușneanu", Numar = "7" };
+        _db.CompanyFormationRequests.Add(request);
+        await _db.SaveChangesAsync();
+        IdCard(("DOMICILIU_JUDET", "IS"), ("DOMICILIU_LOCALITATE", "Iași"), ("DOMICILIU_STRADA", "Str. Gresita"), ("DOMICILIU_NUMAR", "9"));
+
+        IssuedInvoice invoice = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+
+        invoice.ClientAddress.ShouldBe("Str. Lăpușneanu nr. 7");
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task A_rejected_or_mismatched_id_card_gives_no_address(bool rejected, bool mismatch)
+    {
+        await WithoutPfaAddressAsync();
+        Document card = IdCard(("DOMICILIU_JUDET", "CJ"), ("DOMICILIU_LOCALITATE", "Cluj-Napoca"), ("DOMICILIU_STRADA", "Str. A"), ("DOMICILIU_NUMAR", "1"));
+        card.Status = rejected ? DocumentStatus.Rejected : card.Status;
+        card.AiIdentityMismatch = mismatch;
+        await _db.SaveChangesAsync();
+
+        (await Issuer().IssueForPaymentAsync(Payment(), default))!.SpvStatus.ShouldBe(InvoiceSpvStatus.NeedsData);
+    }
+
+    [Fact]
+    public async Task An_invoice_waiting_for_an_address_leaves_once_the_id_card_is_read()
+    {
+        await WithoutPfaAddressAsync();
+        (await Issuer().IssueForPaymentAsync(Payment(), default))!.SpvStatus.ShouldBe(InvoiceSpvStatus.NeedsData);
+
+        IdCard(("DOMICILIU_JUDET", "CJ"), ("DOMICILIU_LOCALITATE", "Cluj-Napoca"), ("DOMICILIU_STRADA", "Str. A"), ("DOMICILIU_NUMAR", "1"));
+        await Dispatcher().RunSpvAsync(Now.AddHours(2), default);
+
+        _anaf.Uploads.Single().Consumer.ShouldBeTrue();
+    }
+
+    private async Task<PfaRegistration> WithoutPfaAddressAsync()
+    {
+        PfaRegistration pfa = await _db.PfaRegistrations.SingleAsync();
+        (pfa.Street, pfa.Number, pfa.City, pfa.County, pfa.Cui) = (null, null, null, null, null);
+        await _db.SaveChangesAsync();
+        return pfa;
+    }
+
+    private Document IdCard(params (string Key, string Value)[] fields)
+    {
+        var card = new Document { Id = Guid.NewGuid(), UserId = _user, Category = DocumentCategory.CarteIdentitate, OriginalFileName = "ci.jpg", ContentType = "image/jpeg" };
+        _db.Documents.Add(card);
+        foreach ((string key, string value) in fields)
+        {
+            _db.ExtractedFields.Add(new ExtractedField { Id = Guid.NewGuid(), DocumentId = card.Id, FieldKey = key, AiNormalizedValue = value });
+        }
+
+        _db.SaveChanges();
+        return card;
+    }
+
     // ---- adresa și XML-ul ----
 
     [Theory]
     [InlineData("Str. A 1", "Sector 3", "București", "SECTOR3", "RO-B")]
+    [InlineData("Str. A 1", "Mun.București Sec.4", "București", "SECTOR4", "RO-B")]
     [InlineData("Str. A 1, Sectorul 6", "București", null, "SECTOR6", "RO-B")]
     [InlineData("Str. A 1", "Sector 1 Mun. Bucureşti", "MUNICIPIUL BUCUREŞTI", "SECTOR1", "RO-B")]
     [InlineData("Str. A 1", "Cluj-Napoca", "Jud. Cluj", "Cluj-Napoca", "RO-CJ")]
