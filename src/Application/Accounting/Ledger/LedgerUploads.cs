@@ -1,4 +1,5 @@
 using System.Globalization;
+using Application.Abstractions.Services;
 using Application.Abstractions.Ai;
 using Application.Abstractions.Authentication;
 using Application.Abstractions.Data;
@@ -174,7 +175,8 @@ internal sealed class UploadZReportCommandHandler(
     DeclarationFiles files,
     IReceiptExtractor extractor,
     IUserContext userContext,
-    IOptions<AccountingOptions> options)
+    IOptions<AccountingOptions> options,
+    ILedgerRefresh? refresh = null)
     : ICommandHandler<UploadZReportCommand, ZReportUploadResult>
 {
     public async Task<Result<ZReportUploadResult>> Handle(UploadZReportCommand command, CancellationToken cancellationToken)
@@ -255,6 +257,7 @@ internal sealed class UploadZReportCommandHandler(
             db, command.PfaId, nameof(ZReport), report.Id, "UPLOAD", null,
             new { date = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), zNumber, total }, null, userContext.UserId);
         await db.SaveChangesAsync(cancellationToken);
+        refresh?.Request(command.PfaId);
 
         return new ZReportUploadResult(new ZReportExtracted(date, zNumber, total), await LedgerSupport.DtoAsync(db, entry.Id, cancellationToken));
     }

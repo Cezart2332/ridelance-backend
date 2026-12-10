@@ -96,4 +96,22 @@ public sealed partial class LedgerTests
         again.Sum(r => r.Created + r.Updated).ShouldBe(0);
         (await _db.LedgerEntries.SingleAsync()).EFacturaMessageId.ShouldBe(invoice.Id);
     }
+
+    /// <summary>Facturile emise pentru curse nu se sincronizează cu registrele: nici încasare, nici legătură.</summary>
+    [Fact]
+    public async Task Ride_invoices_never_reach_the_registers()
+    {
+        EFacturaMessage sent = Invoice("RLN-1", "Ion Popescu PFA", "12345674", 29.90m, new DateOnly(2026, 10, 1));
+        (sent.Kind, sent.IsRideInvoice) = (EFacturaMessageKind.Sent, true);
+        EFacturaMessage received = Invoice("FON-1", "Fonoa", null, 45m, new DateOnly(2026, 10, 1));
+        received.IsRideInvoice = true;
+        await _db.SaveChangesAsync();
+        Transaction(-45m, "FONOA", "Plata", new DateOnly(2026, 10, 3));
+
+        await Import();
+
+        LedgerEntry payment = await _db.LedgerEntries.SingleAsync();
+        payment.EFacturaMessageId.ShouldBeNull();
+        (await _db.EFacturaMessages.AllAsync(m => m.PaymentStatus == InvoicePaymentStatus.Unpaid)).ShouldBeTrue();
+    }
 }

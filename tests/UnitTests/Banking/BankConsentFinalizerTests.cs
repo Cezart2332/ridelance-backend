@@ -149,6 +149,41 @@ public sealed class BankConsentFinalizerTests
         provider.LastDateTo.ShouldBe(DateOnly.FromDateTime(DateTime.UtcNow));
     }
 
+    /// <summary>Plan registre, faza 3: tranzacțiile noi cer reimportul PFA-ului; un sync fără nimic nou nu cere nimic.</summary>
+    [Fact]
+    public async Task NewTransactions_RequestTheLedgerRefreshOfThePfa()
+    {
+        await using ApplicationDbContext db = Database();
+        BankConnection connection = await AddConnection(db);
+        var account = new BankAccount
+        {
+            Id = Guid.NewGuid(), BankConnectionId = connection.Id, UserId = connection.UserId,
+            ProviderAccountId = "acc-1", LastTransactionsSyncedAtUtc = DateTime.UtcNow.AddDays(-1),
+        };
+        var pfa = new Domain.PfaRegistrations.PfaRegistration { Id = Guid.NewGuid(), UserId = connection.UserId };
+        db.BankAccounts.Add(account);
+        db.PfaRegistrations.Add(pfa);
+        await db.SaveChangesAsync();
+        var provider = new StubProvider
+        {
+            Transactions = new BankTransactionsPage(
+                [new BankTransactionInfo("tx-1", DateOnly.FromDateTime(DateTime.UtcNow), null, -300, "RON", null, null, "{}")], []),
+        };
+        var refresh = new RecordingRefresh();
+
+        await new BankAccountSyncService(db, provider, refresh).SyncAccountAsync(account, connection, default);
+        await new BankAccountSyncService(db, provider, refresh).SyncAccountAsync(account, connection, default);
+
+        refresh.Requested.ShouldBe([pfa.Id]);
+    }
+
+    private sealed class RecordingRefresh : Application.Abstractions.Services.ILedgerRefresh
+    {
+        public List<Guid> Requested { get; } = [];
+
+        public void Request(Guid pfaId) => Requested.Add(pfaId);
+    }
+
     [Fact]
     public async Task ReconnectedAccount_StoresTheSameTransactionIdUnderTheNewConsent()
     {

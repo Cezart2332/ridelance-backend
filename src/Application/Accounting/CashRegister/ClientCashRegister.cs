@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using Application.Abstractions.Services;
 using Application.Abstractions.Authentication;
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
@@ -244,7 +245,8 @@ internal sealed class SaveClientZReportCommandHandler(
     IApplicationDbContext db,
     DeclarationFiles files,
     IUserContext userContext,
-    IOptions<AccountingOptions> options)
+    IOptions<AccountingOptions> options,
+    ILedgerRefresh? refresh = null)
     : ICommandHandler<SaveClientZReportCommand, ClientCashRegister>
 {
     public async Task<Result<ClientCashRegister>> Handle(SaveClientZReportCommand command, CancellationToken cancellationToken)
@@ -306,6 +308,7 @@ internal sealed class SaveClientZReportCommandHandler(
         AccountingAudit.Record(db, pfaId, nameof(ZReport), report.Id, before is null ? "CLIENT_DECLARE" : "CLIENT_UPDATE", before,
             new { report.Date, report.ZNumber, Cash = report.Total, report.DocumentId }, null, userId);
         await db.SaveChangesAsync(cancellationToken);
+        refresh?.Request(pfaId);
         return await ClientCashSupport.ReadAsync(db, pfaId, userId, cancellationToken);
     }
 

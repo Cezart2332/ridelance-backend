@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Application.Abstractions.Services;
 using Application.Abstractions.Anaf;
 using Application.Abstractions.Data;
 using Application.Abstractions.Security;
@@ -55,7 +56,8 @@ internal sealed class AnafEFacturaService(
     IAnafEFacturaClient anaf,
     ISecretProtector secrets,
     DeclarationFiles files,
-    ILogger<AnafEFacturaService> logger)
+    ILogger<AnafEFacturaService> logger,
+    ILedgerRefresh? refresh = null)
 {
     /// <summary>ANAF păstrează mesajele 60 de zile; lista nu acceptă un interval mai lung.</summary>
     private static readonly TimeSpan Window = TimeSpan.FromDays(60);
@@ -368,6 +370,13 @@ internal sealed class AnafEFacturaService(
         link.LastSyncAtUtc = now;
         link.LastError = null;
         await db.SaveChangesAsync(cancellationToken);
+
+        // Facturi noi: se leagă acum de plățile deja în bancă.
+        if (added > 0 || downloaded > 0)
+        {
+            refresh?.Request(pfaId);
+        }
+
         return new EFacturaSyncResult(added, downloaded);
     }
 

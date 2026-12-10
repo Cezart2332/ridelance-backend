@@ -12,7 +12,8 @@ namespace Application.Banking;
 /// </summary>
 public sealed class BankAccountSyncService(
     IApplicationDbContext context,
-    IBankDataProvider provider)
+    IBankDataProvider provider,
+    ILedgerRefresh? refresh = null)
 {
     /// <summary>Suprapunere la re-sync pentru tranzacții înregistrate târziu de bancă.</summary>
     private static readonly TimeSpan ResyncOverlap = TimeSpan.FromDays(5);
@@ -66,8 +67,8 @@ public sealed class BankAccountSyncService(
             existingIds.Remove(pending.ProviderTransactionId);
         }
 
-        AddNewTransactions(page.Booked, isPending: false, account, connection.ProviderConsentId, existingIds);
-        AddNewTransactions(page.Pending, isPending: true, account, connection.ProviderConsentId, existingIds);
+        int booked = AddNewTransactions(page.Booked, isPending: false, account, connection.ProviderConsentId, existingIds);
+        _ = AddNewTransactions(page.Pending, isPending: true, account, connection.ProviderConsentId, existingIds);
         if (page.Balance is { } balance)
         {
             account.Balance = balance.Amount;
@@ -78,15 +79,26 @@ public sealed class BankAccountSyncService(
         connection.LastSyncedAtUtc = DateTime.UtcNow;
 
         await context.SaveChangesAsync(cancellationToken);
+
+        // Tranzacții noi: plățile se leagă acum de facturi, nu la importul de mâine.
+        if (booked > 0 && refresh is not null)
+        {
+            List<Guid> pfas = await context.PfaRegistrations
+                .Where(p => p.UserId == account.UserId)
+                .Select(p => p.Id)
+                .ToListAsync(cancellationToken);
+            pfas.ForEach(refresh.Request);
+        }
     }
 
-    private void AddNewTransactions(
+    private int AddNewTransactions(
         IReadOnlyList<BankTransactionInfo> transactions,
         bool isPending,
         Domain.Banking.BankAccount account,
         string providerConsentId,
         HashSet<string> existingIds)
     {
+        int added = 0;
         foreach (BankTransactionInfo tx in transactions)
         {
             if (!existingIds.Add(tx.ProviderTransactionId))
@@ -112,6 +124,9 @@ public sealed class BankAccountSyncService(
                 RawJson = tx.RawJson,
                 ImportedAtUtc = DateTime.UtcNow,
             });
+            added++;
         }
+
+        return added;
     }
 }

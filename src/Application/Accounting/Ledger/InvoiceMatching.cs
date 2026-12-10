@@ -34,7 +34,10 @@ internal static class InvoiceMatching
 {
     private static readonly TimeSpan PatternTimeout = TimeSpan.FromMilliseconds(200);
 
-    /// <summary>Facturile primite care mai au ceva de plată, în lei.</summary>
+    /// <summary>
+    /// Facturile primite care mai au ceva de plată, în lei. Facturile curselor (emise de Fonoa/Oblio pentru
+    /// pasageri) nu intră niciodată în registre: venitul din curse e doar suma intrată în bancă.
+    /// </summary>
     public static Task<List<EFacturaMessage>> OpenInvoicesAsync(IApplicationDbContext db, Guid pfaId, CancellationToken cancellationToken, bool tracking = true)
     {
         IQueryable<EFacturaMessage> invoices = tracking ? db.EFacturaMessages : db.EFacturaMessages.AsNoTracking();
@@ -42,6 +45,7 @@ internal static class InvoiceMatching
             .Where(m => m.PfaRegistrationId == pfaId &&
                         m.Kind == EFacturaMessageKind.Received &&
                         !m.IsCreditNote &&
+                        !m.IsRideInvoice &&
                         m.TotalAmount > 0 &&
                         m.IssueDate != null &&
                         (m.Currency == null || m.Currency == "RON") &&
