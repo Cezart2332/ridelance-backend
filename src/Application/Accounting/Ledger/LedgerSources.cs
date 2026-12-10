@@ -67,11 +67,17 @@ internal static class PlatformPayouts
 
         return null;
     }
+
+    public static string Name(LedgerSource platform) => platform == LedgerSource.Bolt ? "Bolt" : "Uber";
+
+    /// <summary>Explicația din RJIP pentru banii intrați de la platformă.</summary>
+    public static string IncomeDescription(LedgerSource platform, string? details) =>
+        LedgerSupport.Cut($"Încasare {Name(platform)} din curse{(string.IsNullOrWhiteSpace(details) ? string.Empty : $": {details.Trim()}")}", LedgerSupport.DescriptionLength);
 }
 
 /// <summary>
 /// Open Banking: fiecare tranzacție rezervată a conturilor PFA-ului devine o înregistrare. Întâi
-/// contrapartida (spec flux contabil §6): payout de platformă (R20, <c>NEEDS_RECONCILIATION</c>, nu venit),
+/// contrapartida (spec flux contabil §6): încasarea de la platformă (venit, la data din extras),
 /// titularul (R40, R41), ANAF/Trezoreria (R42), alt cont al PFA-ului (R43). Restul: plățile se
 /// clasifică după <see cref="ExpenseCategoryRule"/> și rămân fără document (R01), încasările
 /// neidentificate intră la verificare.
@@ -260,19 +266,20 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
         DateOnly date = (transaction.BookingDate ?? transaction.ValueDate)!.Value;
         string label = $"Extras {date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)}";
         string? details = string.IsNullOrWhiteSpace(transaction.RemittanceInfo) ? null : transaction.RemittanceInfo.Trim();
-        string suffix = details is null ? string.Empty : $": {details}";
         CounterpartyKind kind = CounterpartyRules.Classify(
             transaction.Amount, transaction.CounterpartyName, transaction.CounterpartyIban, details, identity, context.Options);
 
         if (kind == CounterpartyKind.PlatformSettlement)
         {
+            // Banii intrați de la platformă sunt venitul, la data din extras: plățile vin săptămânal și nu
+            // se pupă cu raportul lunar, deci nu se mai asociază cu el.
             LedgerSource platform = PlatformPayouts.PlatformOf(context.Options, transaction.CounterpartyName, details)!.Value;
             LedgerEntry payout = LedgerSupport.New(
                 context.PfaId, date, platform, transaction.Id.ToString("N"), label, transaction.CounterpartyName,
-                $"Payout {(platform == LedgerSource.Bolt ? "Bolt" : "Uber")}{suffix}",
-                LedgerTransactionType.PlatformSettlement, PaymentMethod.Bank, transaction.Amount, transaction.Currency, LedgerEntryStatus.AutoImported, context.ClosedPeriods);
+                PlatformPayouts.IncomeDescription(platform, details),
+                LedgerTransactionType.Income, PaymentMethod.Bank, transaction.Amount, transaction.Currency, LedgerEntryStatus.AutoImported, context.ClosedPeriods);
             payout.BankTransactionId = transaction.Id;
-            payout.ReconciliationStatus = ReconciliationStatus.NeedsReconciliation;
+            payout.ReconciliationStatus = ReconciliationStatus.Matched;
             return payout;
         }
 
@@ -324,20 +331,16 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
 }
 
 /// <summary>
-/// Uber / Bolt: reconcilierea payout-urilor cu raportul lunar (spec flux contabil R21–R23).
+/// Uber / Bolt pentru PFA Full: banii intrați de la platformă sunt venitul, la data din extras, fără
+/// asociere cu raportul lunar. Plățile vin săptămânal și nu se pupă cu raportul; venitul din REF e suma
+/// netă intrată (comisionul e deja scăzut, deci factura de comision rămâne doar la dosar), iar suma
+/// returnată de Bolt pentru impozitul de 2% rămâne și ea în venit.
 /// </summary>
 /// <remarks>
-/// <para>
-/// Cu raportul confirmat (venit online și comision) și factura de comision a lunii, payout-urile din
-/// perioadă (până la N zile după ea) care dau exact netul raportului se descompun: fiecare payout devine
-/// venitul brut + comisionul lui, la data decontării, legate de aceeași tranzacție bancară și de același
-/// <see cref="LedgerEntry.SettlementGroupId"/>. La mai multe payout-uri, comisionul se împarte
-/// proporțional, iar brutul fiecăruia e payout + comision.
-/// </para>
-/// <para>
-/// Fără documente suficiente payout-ul rămâne <c>NEEDS_RECONCILIATION</c> (R22); cu o diferență de
-/// sumă, <c>NEEDS_REVIEW</c>, cu diferența în note, fără nicio înregistrare automată (R23).
-/// </para>
+/// Importul băncii creează deja încasarea ca venit. Aici se aduc la aceeași regulă înregistrările făcute
+/// de versiunea veche în lunile deschise: payout-urile „de reconciliat” devin venit, iar cele descompuse
+/// după raport (venit brut + comision + suma returnată) revin la suma din bancă; comisionul și suma
+/// returnată se anulează (rămân în același grup, ca urmă). Lunile închise și înregistrările blocate nu se ating.
 /// </remarks>
 internal sealed class PlatformLedgerSource(IApplicationDbContext db) : ILedgerSource
 {
@@ -345,184 +348,83 @@ internal sealed class PlatformLedgerSource(IApplicationDbContext db) : ILedgerSo
 
     public async Task<LedgerImportResult> ImportAsync(LedgerImportContext context, CancellationToken cancellationToken)
     {
-        var reports = await db.DocumentExtractions
-            .AsNoTracking()
-            .Where(e => e.IsCurrent &&
-                        e.PlatformDocument.PfaRegistrationId == context.PfaId &&
-                        e.PlatformDocument.DeletedAtUtc == null &&
-                        e.PlatformDocument.DocumentType == PlatformDocumentType.PlatformReport &&
-                        e.PlatformDocument.Platform != null &&
-                        (e.PlatformDocument.Status == PlatformDocumentStatus.Confirmed || e.PlatformDocument.Status == PlatformDocumentStatus.Locked))
-            .Select(e => new { e.PlatformDocumentId, e.PlatformDocument.Platform, e.PlatformDocument.Period, e.PeriodFrom, e.PeriodTo, e.Amount, e.CashAmount, e.CommissionAmount, e.Currency, e.WithheldTax, e.OtherAmountsJson })
+        List<string> closed = [.. context.ClosedPeriods];
+        List<LedgerEntry> legacy = await db.LedgerEntries
+            .Where(e => e.PfaRegistrationId == context.PfaId &&
+                        (e.Source == LedgerSource.Bolt || e.Source == LedgerSource.Uber) &&
+                        e.BankTransactionId != null &&
+                        e.StornoOfEntryId == null &&
+                        (e.TransactionType == LedgerTransactionType.PlatformSettlement || e.SettlementGroupId != null))
             .ToListAsync(cancellationToken);
+        if (legacy.Count == 0)
+        {
+            return new LedgerImportResult(LedgerSource.Bolt, 0, 0, []);
+        }
+
+        List<Guid> ids = [.. legacy.Select(e => e.BankTransactionId!.Value).Distinct()];
+        Dictionary<Guid, BankTransaction> transactions = await db.BankTransactions.AsNoTracking()
+            .Where(t => ids.Contains(t.Id))
+            .ToDictionaryAsync(t => t.Id, cancellationToken);
 
         int updated = 0;
-        int created = 0;
-        var notes = new List<string>();
-        foreach (var report in reports.OrderBy(r => r.Period, StringComparer.Ordinal))
+        foreach (IGrouping<Guid, LedgerEntry> group in legacy.GroupBy(e => e.BankTransactionId!.Value))
         {
-            LedgerSource source = report.Platform == Platform.Bolt ? LedgerSource.Bolt : LedgerSource.Uber;
-            string name = source == LedgerSource.Bolt ? "Bolt" : "Uber";
-            DateOnly from = report.PeriodFrom ?? DateOnly.ParseExact(report.Period + "-01", "yyyy-MM-dd", CultureInfo.InvariantCulture);
-            DateOnly to = report.PeriodTo ?? from.AddMonths(1).AddDays(-1);
-            if (context.To is { } end && from > end)
+            // Tot grupul sau nimic: o lună închisă sau un rând blocat oprește conversia întregii plăți.
+            if (group.Any(e => e.ClosedPeriodFlag || e.Status == LedgerEntryStatus.Locked || closed.Contains(e.AccountingPeriod)) ||
+                !transactions.TryGetValue(group.Key, out BankTransaction? transaction))
             {
                 continue;
             }
 
-            string month = to.ToString("MM.yyyy", CultureInfo.InvariantCulture);
-            if (await db.LedgerEntries.AnyAsync(e => e.PlatformDocumentId == report.PlatformDocumentId && e.SettlementGroupId != null, cancellationToken))
+            string key = transaction.Id.ToString("N");
+            LedgerEntry? payout = group.FirstOrDefault(e => e.ExternalId == key);
+            // Deja adusă la regula nouă: venitul e suma din bancă, restul grupului e anulat.
+            if (payout is null ||
+                payout.TransactionType == LedgerTransactionType.Income && payout.Amount == transaction.Amount &&
+                group.All(e => e.Id == payout.Id || e.Amount == 0))
             {
                 continue;
             }
 
-            DateOnly until = to.AddDays(context.Options.PayoutMatchDays);
-            List<LedgerEntry> payouts = await db.LedgerEntries
-                .Where(e => e.PfaRegistrationId == context.PfaId &&
-                            e.Source == source &&
-                            e.TransactionType == LedgerTransactionType.PlatformSettlement &&
-                            e.BankTransactionId != null &&
-                            e.Status != LedgerEntryStatus.Locked &&
-                            !e.ClosedPeriodFlag &&
-                            e.Date >= from && e.Date <= until)
-                .OrderBy(e => e.Date)
-                .ThenBy(e => e.CreatedAtUtc)
-                .ToListAsync(cancellationToken);
+            var before = new { payout.Amount, payout.TransactionType, payout.ReconciliationStatus, payout.Description };
+            string? details = string.IsNullOrWhiteSpace(transaction.RemittanceInfo) ? null : transaction.RemittanceInfo.Trim();
+            payout.Amount = transaction.Amount;
+            payout.TransactionType = LedgerTransactionType.Income;
+            payout.ReconciliationStatus = ReconciliationStatus.Matched;
+            payout.PlatformDocumentId = null;
+            payout.Description = PlatformPayouts.IncomeDescription(payout.Source, details);
+            AccountingAudit.Record(
+                db, context.PfaId, nameof(LedgerEntry), payout.Id, "PLATFORM_INCOME_FROM_BANK",
+                before,
+                new { payout.Amount, payout.TransactionType, payout.ReconciliationStatus, payout.Description },
+                "Venitul din platformă e suma intrată în bancă, fără asociere cu raportul lunar.",
+                null);
 
-            // R22: fără venitul online, comision și factura de comision nu se descompune nimic.
-            bool invoice = await db.PlatformDocuments.AnyAsync(
-                d => d.PfaRegistrationId == context.PfaId && d.Platform == report.Platform && d.Period == report.Period &&
-                     d.DeletedAtUtc == null && d.DocumentType == PlatformDocumentType.CommissionInvoice &&
-                     (d.Status == PlatformDocumentStatus.Confirmed || d.Status == PlatformDocumentStatus.Locked),
-                cancellationToken);
-            if (report.Amount is not { } reportedGross || report.CommissionAmount is not { } rawCommission || !invoice)
+            foreach (LedgerEntry part in group.Where(e => e.Id != payout.Id && e.Amount != 0))
             {
-                notes.Add($"{name} {month}: raportul sau factura de comision lipsesc; payout-urile rămân nereconciliate.");
-                continue;
+                var partBefore = new { part.Amount, part.TransactionType, part.Description };
+                part.Amount = 0;
+                part.DeductibleAmount = null;
+                part.TransactionType = LedgerTransactionType.Other;
+                part.Status = LedgerEntryStatus.Verified;
+                part.ReconciliationStatus = ReconciliationStatus.Matched;
+                part.Description = LedgerSupport.Cut(
+                    $"Anulată: {part.Description} — inclusă deja în suma intrată în bancă.", LedgerSupport.DescriptionLength);
+                AccountingAudit.Record(
+                    db, context.PfaId, nameof(LedgerEntry), part.Id, "PLATFORM_INCOME_FROM_BANK",
+                    partBefore,
+                    new { part.Amount, part.TransactionType, part.Description },
+                    "Descompunerea după raport nu se mai face: suma din bancă e venitul.",
+                    null);
             }
 
-            decimal commission = Math.Abs(rawCommission);
-            // Cash is recorded once through the Z. The platform withholds its full fee from the
-            // online settlement; online gross minus that fee must equal the bank payout.
-            decimal cash = report.CashAmount ?? 0;
-            if (cash < 0 || cash > reportedGross)
-            {
-                notes.Add($"{name} {month}: suma cash din raport este invalidă; verifică raportul.");
-                continue;
-            }
-
-            if (reportedGross <= 0)
-            {
-                notes.Add($"{name} {month}: venitul total confirmat nu este valid; verifică documentele.");
-                continue;
-            }
-
-            List<OtherAmount> adjustments = AccountingJson.Deserialize<List<OtherAmount>>(report.OtherAmountsJson, []);
-            // Rambursările către pasageri ies din decont: banii aceia n-au rămas încasați de șofer.
-            decimal refunds = Math.Abs(adjustments.FirstOrDefault(a => a.Label.Equals(ReportComponents.CustomerRefunds, StringComparison.OrdinalIgnoreCase))?.Amount ?? 0);
-            // Bolt reține tot comisionul, apoi dă înapoi 2% din el ca șoferul să plătească impozitul
-            // pe veniturile nerezidenților (D100). Suma intră în bancă, dar nu e venit.
-            decimal withheld = report.Platform == Platform.Bolt ? Math.Abs(report.WithheldTax ?? 0) : 0;
-            decimal gross = reportedGross - cash - refunds;
-            if (gross <= 0)
-            {
-                notes.Add($"{name} {month}: după numerar și rambursări nu rămâne venit online; verifică raportul.");
-                continue;
-            }
-
-            decimal net = gross - commission + withheld;
-            decimal paid = payouts.Sum(e => e.Amount);
-
-            // „Alte venituri” (bonusuri, compensări) nu sunt în brutul din raport: intră în venit
-            // doar când decontul din bancă le conține, adică au fost chiar încasate.
-            decimal otherIncome = Math.Abs(adjustments.FirstOrDefault(a => a.Label.Equals(ReportComponents.OtherIncomeTotal, StringComparison.OrdinalIgnoreCase))?.Amount ?? 0);
-            if (otherIncome > 0 && paid != net && paid == net + otherIncome)
-            {
-                net += otherIncome;
-            }
-
-            if (payouts.Count == 0 || net <= 0 || !string.Equals(report.Currency ?? "RON", "RON", StringComparison.OrdinalIgnoreCase) || paid != net)
-            {
-                // R23: diferența se arată, nu se înregistrează.
-                payouts.Where(e => e.ReconciliationStatus == ReconciliationStatus.NeedsReconciliation)
-                    .ToList()
-                    .ForEach(e => e.ReconciliationStatus = ReconciliationStatus.NeedsReview);
-                notes.Add($"{name} {month}: payout-urile din bancă ({AccountingJson.Amount(paid)} lei) nu dau netul din raport ({AccountingJson.Amount(net)} lei), diferență {AccountingJson.Amount(paid - net)} lei.");
-                notes.Add($"{name} {month}: calcul — venit brut {AccountingJson.Amount(reportedGross)} − numerar {AccountingJson.Amount(cash)} (se înregistrează prin Z) − rambursări clienți {AccountingJson.Amount(refunds)} − comision {AccountingJson.Amount(commission)} + sumă returnată pentru impozitul de 2% {AccountingJson.Amount(withheld)} = {AccountingJson.Amount(net)} lei{(otherIncome > 0 ? $" (cu alte venituri încasate: {AccountingJson.Amount(net + otherIncome)} lei)" : string.Empty)}. Verifică perioadele deconturilor și soldurile reportate; confirmarea raportului nu înregistrează automat o plată.");
-                continue;
-            }
-
-            decimal allocated = 0;
-            decimal allocatedWithheld = 0;
-            for (int i = 0; i < payouts.Count; i++)
-            {
-                LedgerEntry payout = payouts[i];
-                bool last = i == payouts.Count - 1;
-                decimal share = last
-                    ? commission - allocated
-                    : LedgerInvariants.Round(commission * payout.Amount / net);
-                decimal withheldShare = last
-                    ? withheld - allocatedWithheld
-                    : LedgerInvariants.Round(withheld * payout.Amount / net);
-                allocated += share;
-                allocatedWithheld += withheldShare;
-                foreach (LedgerEntry entry in Settle(context, payout, report.PlatformDocumentId, name, month, share, withheldShare))
-                {
-                    db.LedgerEntries.Add(entry);
-                    created++;
-                }
-
-                updated++;
-            }
+            updated++;
         }
 
-        return new LedgerImportResult(LedgerSource.Bolt, created, updated, notes);
-    }
-
-    /// <summary>
-    /// Payout-ul devine venitul brut (payout + comision − suma returnată pentru impozit), comisionul o
-    /// plată separată, iar suma returnată de Bolt pentru impozitul de 2% o încasare care nu e venit —
-    /// toate pe aceeași tranzacție și în același grup: împreună dau exact suma virată.
-    /// </summary>
-    private static IEnumerable<LedgerEntry> Settle(
-        LedgerImportContext context, LedgerEntry payout, Guid reportId, string name, string month, decimal commission, decimal withheld)
-    {
-        var group = Guid.NewGuid();
-        payout.Amount = LedgerInvariants.Round(payout.Amount + commission - withheld);
-        payout.TransactionType = LedgerTransactionType.Income;
-        payout.Description = LedgerSupport.Cut($"Venit brut din curse {name}, raport {month}", LedgerSupport.DescriptionLength);
-        payout.PlatformDocumentId = reportId;
-        payout.SettlementGroupId = group;
-        payout.ReconciliationStatus = ReconciliationStatus.Matched;
-
-        LedgerEntry fee = LedgerSupport.New(
-            context.PfaId, payout.Date, payout.Source, $"{payout.BankTransactionId:N}:commission", payout.DocumentLabel, name,
-            $"Comision {name} reținut din payout, raport {month}", LedgerTransactionType.Expense, PaymentMethod.Bank,
-            -commission, payout.Currency, LedgerEntryStatus.AutoImported, context.ClosedPeriods);
-        fee.BankTransactionId = payout.BankTransactionId;
-        fee.PlatformDocumentId = reportId;
-        fee.SettlementGroupId = group;
-        fee.ReconciliationStatus = ReconciliationStatus.Matched;
-        fee.Category = LedgerSupport.PlatformCommissionCategory;
-        DeductibilityService.Resolve(fee, context.Rules);
-        yield return fee;
-
-        if (withheld == 0)
-        {
-            yield break;
-        }
-
-        // Nu e venit (impozitul e al Bolt, reținut din comision: Convenția România–Estonia, art. 12)
-        // și nici cheltuială: e o încasare în RJIP, care acoperă plata D100.
-        LedgerEntry refund = LedgerSupport.New(
-            context.PfaId, payout.Date, payout.Source, $"{payout.BankTransactionId:N}:withholding", payout.DocumentLabel, name,
-            $"Sumă returnată de {name} pentru impozitul pe veniturile nerezidenților (2% din comision), raport {month}",
-            LedgerTransactionType.Other, PaymentMethod.Bank, withheld, payout.Currency, LedgerEntryStatus.AutoImported, context.ClosedPeriods);
-        refund.BankTransactionId = payout.BankTransactionId;
-        refund.PlatformDocumentId = reportId;
-        refund.SettlementGroupId = group;
-        refund.ReconciliationStatus = ReconciliationStatus.Matched;
-        yield return refund;
+        IReadOnlyList<string> notes = updated == 0
+            ? []
+            : [$"{updated} încasări de la platforme trecute ca venit direct din bancă, fără raportul lunar."];
+        return new LedgerImportResult(LedgerSource.Bolt, 0, updated, notes);
     }
 }
 

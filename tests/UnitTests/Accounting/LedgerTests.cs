@@ -5,8 +5,10 @@ using Application.Abstractions.Services;
 using Application.Accounting;
 using Application.Accounting.Contracts;
 using Application.Accounting.Documents;
+using Application.Accounting.FiscalRegister;
 using Application.Accounting.Declarations;
 using Application.Accounting.Ledger;
+using Application.Accounting.Periods;
 using Application.Accounting.Registers;
 using Domain.Accounting;
 using Domain.Banking;
@@ -84,7 +86,7 @@ public sealed partial class LedgerTests : IDisposable
 
         LedgerEntry bolt = entries.Single(e => e.Amount == 1850m);
         (bolt.TransactionType, bolt.Source, bolt.PaymentMethod, bolt.ReconciliationStatus)
-            .ShouldBe((LedgerTransactionType.PlatformSettlement, LedgerSource.Bolt, PaymentMethod.Bank, ReconciliationStatus.NeedsReconciliation));
+            .ShouldBe((LedgerTransactionType.Income, LedgerSource.Bolt, PaymentMethod.Bank, ReconciliationStatus.Matched));
 
         (z.Extracted, z.LedgerEntry.Amount, z.LedgerEntry.Source, z.LedgerEntry.PaymentMethod, z.LedgerEntry.TransactionType, z.LedgerEntry.DocumentLabel, z.LedgerEntry.Status)
             .ShouldBe((new ZReportExtracted(Day, "125", 420m), 420m, LedgerSource.CashZ, PaymentMethod.Cash, LedgerTransactionType.Income, "Raport Z nr. 125", LedgerEntryStatus.NeedsReview));
@@ -183,169 +185,142 @@ public sealed partial class LedgerTests : IDisposable
         (await Verify(entry.Id)).Error.Code.ShouldBe("Accounting.PeriodClosed");
     }
 
-    /// <summary>Exemplul din spec: online 5.000, comision 350, payout 4.650.</summary>
+    /// <summary>
+    /// Cazul Diamantis, adaptat: Bolt virează pe 02.12 suma de 2.235,35 lei, iar raportul lunii arată un net
+    /// mai mare cu 950,22 lei. Venitul e suma din bancă, la data din extras: un singur rând în RJIP, fără
+    /// venit brut, fără comision și fără nicio înregistrare pentru diferență. Factura de comision e doar la dosar.
+    /// </summary>
     [Fact]
-    public async Task R21_BoltPayout_CreatesGrossAndCommission()
+    public async Task Platform_inflow_is_income_at_the_bank_amount_without_the_report()
     {
-        Transaction(4650m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 9, 2));
-        Guid report = Report(Platform.Bolt, income: 5000m, commission: 350m);
+        Transaction(2235.35m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 12, 2));
+        Report(Platform.Bolt, income: 3500m, commission: 314.43m);
         CommissionInvoice(Platform.Bolt);
 
-        await Import();
+        IReadOnlyList<LedgerImportResult> results = await Import();
         IReadOnlyList<LedgerImportResult> again = await Import();
 
+        results.SelectMany(r => r.Notes).ShouldBeEmpty();
         again.Sum(r => r.Created + r.Updated).ShouldBe(0);
-        List<LedgerEntry> entries = await _db.LedgerEntries.OrderByDescending(e => e.Amount).ToListAsync();
-        entries.Select(e => (e.TransactionType, e.Amount, e.Date, e.ReconciliationStatus)).ShouldBe(
-        [
-            (LedgerTransactionType.Income, 5000m, new DateOnly(2026, 9, 2), ReconciliationStatus.Matched),
-            (LedgerTransactionType.Expense, -350m, new DateOnly(2026, 9, 2), ReconciliationStatus.Matched),
-        ]);
-        entries.Select(e => e.SettlementGroupId).Distinct().ShouldHaveSingleItem().ShouldNotBeNull();
-        entries.Select(e => e.BankTransactionId).Distinct().ShouldHaveSingleItem().ShouldNotBeNull();
-        entries.ShouldAllBe(e => e.PlatformDocumentId == report);
-        entries.Sum(e => e.Amount).ShouldBe(4650m);
-        (entries[1].Category, entries[1].DeductibleAmount).ShouldBe(("PLATFORM_COMMISSION", (decimal?)350m));
+        LedgerEntry income = await _db.LedgerEntries.SingleAsync();
+        (income.TransactionType, income.Source, income.Amount, income.Date, income.ReconciliationStatus, income.TaxableIncomeAmount)
+            .ShouldBe((LedgerTransactionType.Income, LedgerSource.Bolt, 2235.35m, new DateOnly(2026, 12, 2), ReconciliationStatus.Matched, 2235.35m));
+        (income.PlatformDocumentId, income.SettlementGroupId, income.DeductibleAmount).ShouldBe(((Guid?)null, (Guid?)null, (decimal?)null));
+        income.Description.ShouldStartWith("Încasare Bolt din curse");
+    }
+
+    /// <summary>Suma returnată de Bolt pentru impozitul de 2% vine în aceeași plată, deci rămâne în venit.</summary>
+    [Fact]
+    public async Task Bolt_withholding_refund_stays_in_the_income()
+    {
+        Transaction(14206.93m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 9, 2));
+        Report(Platform.Bolt, income: 23754.90m, commission: 2149.09m, cash: 7540.50m, withheld: 42.77m);
+
+        await Import();
+
+        LedgerEntry income = await _db.LedgerEntries.SingleAsync();
+        (income.TransactionType, income.Amount, income.TaxableIncomeAmount).ShouldBe((LedgerTransactionType.Income, 14206.93m, 14206.93m));
+    }
+
+    [Fact]
+    public async Task Weekly_platform_inflows_are_each_income_at_their_own_date()
+    {
+        Transaction(900m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 8, 10));
+        Transaction(1100m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 8, 17));
+        Transaction(1850m, "UBER BV", "Payout", new DateOnly(2026, 8, 18));
+
+        await Import();
+
+        (await _db.LedgerEntries.OrderBy(e => e.Date).ToListAsync())
+            .Select(e => (e.Source, e.Date, e.Amount, e.TransactionType))
+            .ShouldBe(
+            [
+                (LedgerSource.Bolt, new DateOnly(2026, 8, 10), 900m, LedgerTransactionType.Income),
+                (LedgerSource.Bolt, new DateOnly(2026, 8, 17), 1100m, LedgerTransactionType.Income),
+                (LedgerSource.Uber, new DateOnly(2026, 8, 18), 1850m, LedgerTransactionType.Income),
+            ]);
+        RefView fiscal = (await new GetRefQueryHandler(_db).Handle(new GetRefQuery(_pfa, 2026), CancellationToken.None)).Value;
+        fiscal.Rows[0].Value.ShouldBe(3850m);
     }
 
     /// <summary>
-    /// Rezumatul Bolt din septembrie 2026: brut 23.754,90 (TOTAL tarif, din care numerar 7.540,50),
-    /// alte venituri 98,85, comision 2.149,09, plus 42,77 dați înapoi de Bolt pentru impozitul de 2%.
-    /// Banca arată 16.214,40 + 98,85 − 2.149,09 + 42,77 = 14.206,93: alte venituri au fost încasate,
-    /// deci intră în venit. Înainte, cei 42,77 lipseau din calcul și decontul nu se potrivea niciodată.
+    /// Înregistrările vechi dintr-o lună deschisă se aduc la regula nouă: payout-ul „de reconciliat” devine
+    /// venit, iar descompunerea după raport (brut + comision) revine la suma din bancă; comisionul se anulează.
     /// </summary>
     [Fact]
-    public async Task R21_BoltPayout_IncludesTheWithholdingRefund_AsANonIncomeReceipt()
+    public async Task Legacy_payouts_in_open_months_become_bank_income()
     {
-        Transaction(14206.93m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 9, 2));
-        Report(
-            Platform.Bolt, income: 23754.90m, commission: 2149.09m, cash: 7540.50m, withheld: 42.77m,
-            others: [new OtherAmount(ReportComponents.FareTotal, 23754.90m), new OtherAmount(ReportComponents.OtherIncomeTotal, 98.85m)]);
-        CommissionInvoice(Platform.Bolt);
+        Transaction(1850m, "UBER BV", "Payout", new DateOnly(2026, 8, 12));
+        Transaction(4650m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 8, 31));
+        await Import();
+        List<LedgerEntry> imported = await _db.LedgerEntries.ToListAsync();
+        LedgerEntry pending = imported.Single(e => e.Amount == 1850m);
+        (pending.TransactionType, pending.ReconciliationStatus) = (LedgerTransactionType.PlatformSettlement, ReconciliationStatus.NeedsReconciliation);
+        LedgerEntry gross = imported.Single(e => e.Amount == 4650m);
+        var group = Guid.NewGuid();
+        (gross.Amount, gross.SettlementGroupId) = (5000m, group);
+        _db.LedgerEntries.Add(LegacyCommission(gross, -350m, group));
+        await _db.SaveChangesAsync();
 
         IReadOnlyList<LedgerImportResult> results = await Import();
+        IReadOnlyList<LedgerImportResult> again = await Import();
 
-        results.SelectMany(r => r.Notes).ShouldBeEmpty();
-        List<LedgerEntry> entries = await _db.LedgerEntries.OrderByDescending(e => e.Amount).ToListAsync();
-        entries.Select(e => (e.TransactionType, e.Amount)).ShouldBe(
+        results.Single(r => r.Source == LedgerSource.Bolt).Updated.ShouldBe(2);
+        again.Sum(r => r.Created + r.Updated).ShouldBe(0);
+        List<LedgerEntry> entries = await _db.LedgerEntries.ToListAsync();
+        entries.Where(e => e.Amount != 0).Select(e => (e.Amount, e.TransactionType, e.ReconciliationStatus, e.TaxableIncomeAmount)).ShouldBe(
         [
-            (LedgerTransactionType.Income, 16313.25m),
-            (LedgerTransactionType.Other, 42.77m),
-            (LedgerTransactionType.Expense, -2149.09m),
-        ]);
-        entries.Sum(e => e.Amount).ShouldBe(14206.93m);
-        entries.Select(e => e.SettlementGroupId).Distinct().ShouldHaveSingleItem().ShouldNotBeNull();
-        entries.ShouldAllBe(e => e.ReconciliationStatus == ReconciliationStatus.Matched);
-        // Doar venitul din curse e impozabil; suma returnată nu e nici venit, nici cheltuială.
-        entries.Single(e => e.TransactionType == LedgerTransactionType.Other).DeductibleAmount.ShouldBeNull();
+            (1850m, LedgerTransactionType.Income, ReconciliationStatus.Matched, 1850m),
+            (4650m, LedgerTransactionType.Income, ReconciliationStatus.Matched, 4650m),
+        ], ignoreOrder: true);
+        LedgerEntry commission = entries.Single(e => e.Amount == 0);
+        (commission.TransactionType, commission.DeductibleAmount).ShouldBe((LedgerTransactionType.Other, (decimal?)null));
     }
 
-    /// <summary>„Alte venituri” care nu apar în bancă nu intră în venit: rămâne doar TOTAL-ul de tarif.</summary>
+    /// <summary>Luna închisă nu se atinge: payout-ul vechi rămâne cum a fost închis.</summary>
     [Fact]
-    public async Task R21_BoltPayout_WithoutOtherIncomeInTheBank_KeepsOnlyTheFareTotal()
+    public async Task Legacy_payouts_in_closed_months_stay_untouched()
     {
-        Transaction(14108.08m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 9, 2));
-        Report(
-            Platform.Bolt, income: 23754.90m, commission: 2149.09m, cash: 7540.50m, withheld: 42.77m,
-            others: [new OtherAmount(ReportComponents.OtherIncomeTotal, 98.85m)]);
-        CommissionInvoice(Platform.Bolt);
+        Transaction(1850m, "UBER BV", "Payout", new DateOnly(2026, 8, 12));
+        await Import();
+        LedgerEntry payout = await _db.LedgerEntries.SingleAsync();
+        (payout.TransactionType, payout.ReconciliationStatus) = (LedgerTransactionType.PlatformSettlement, ReconciliationStatus.NeedsReconciliation);
+        _db.PfaAccountingPeriods.Add(new PfaAccountingPeriod { Id = Guid.NewGuid(), PfaRegistrationId = _pfa, Period = "2026-08", Status = AccountingPeriodStatus.Closed });
+        await _db.SaveChangesAsync();
 
         IReadOnlyList<LedgerImportResult> results = await Import();
 
-        results.SelectMany(r => r.Notes).ShouldBeEmpty();
-        List<LedgerEntry> entries = await _db.LedgerEntries.ToListAsync();
-        entries.Single(e => e.TransactionType == LedgerTransactionType.Income).Amount.ShouldBe(16214.40m);
-        entries.Sum(e => e.Amount).ShouldBe(14108.08m);
+        results.Sum(r => r.Created + r.Updated).ShouldBe(0);
+        payout = await _db.LedgerEntries.AsNoTracking().SingleAsync();
+        (payout.TransactionType, payout.ReconciliationStatus).ShouldBe((LedgerTransactionType.PlatformSettlement, ReconciliationStatus.NeedsReconciliation));
     }
 
-    /// <summary>Rezumatul Bolt din august 2026: rambursările către clienți (123,10) ies din decont.</summary>
+    /// <summary>Raportul și factura de comision nu mai sunt cerute: fără ele luna nu se blochează.</summary>
     [Fact]
-    public async Task R21_BoltPayout_SubtractsCustomerRefunds()
+    public async Task Platform_documents_no_longer_block_the_month()
     {
-        Transaction(14190.84m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 9, 2));
-        Report(
-            Platform.Bolt, income: 20758.20m, commission: 2273.23m, cash: 4216m, withheld: 44.97m,
-            others: [new OtherAmount(ReportComponents.FareTotal, 20758.20m), new OtherAmount(ReportComponents.CustomerRefunds, 123.10m)]);
-        CommissionInvoice(Platform.Bolt);
-
-        IReadOnlyList<LedgerImportResult> results = await Import();
-
-        results.SelectMany(r => r.Notes).ShouldBeEmpty();
-        List<LedgerEntry> entries = await _db.LedgerEntries.ToListAsync();
-        entries.Single(e => e.TransactionType == LedgerTransactionType.Income).Amount.ShouldBe(20758.20m - 4216m - 123.10m);
-        entries.Sum(e => e.Amount).ShouldBe(14190.84m);
-    }
-
-    /// <summary>Uber nu dă înapoi nimic pentru impozit: suma reținută din raport nu intră în decont.</summary>
-    [Fact]
-    public async Task R21_UberPayout_IgnoresTheWithholdingLine()
-    {
-        Transaction(4650m, "UBER BV", "Payout", new DateOnly(2026, 9, 2));
-        Report(Platform.Uber, income: 5000m, commission: 350m, withheld: 7m);
-        CommissionInvoice(Platform.Uber);
-
-        IReadOnlyList<LedgerImportResult> results = await Import();
-
-        results.SelectMany(r => r.Notes).ShouldBeEmpty();
-        (await _db.LedgerEntries.CountAsync()).ShouldBe(2);
-    }
-
-    [Fact]
-    public async Task R21_WeeklyPayouts_EachBecomeGrossAndCommission()
-    {
-        Transaction(900m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 8, 10));
-        Transaction(1100m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 9, 2));
-        Report(Platform.Bolt, income: 2500m, commission: 500m);
-        CommissionInvoice(Platform.Bolt);
-
-        IReadOnlyList<LedgerImportResult> results = await Import();
-
-        results.SelectMany(r => r.Notes).ShouldBeEmpty();
-        List<LedgerEntry> entries = await _db.LedgerEntries.ToListAsync();
-        entries.Where(e => e.TransactionType == LedgerTransactionType.Income).Sum(e => e.Amount).ShouldBe(2500m);
-        entries.Where(e => e.TransactionType == LedgerTransactionType.Expense).Sum(e => e.Amount).ShouldBe(-500m);
-        // Fiecare payout e un grup: brut − comision = suma virată, la data virării.
-        entries.GroupBy(e => e.SettlementGroupId).Select(g => (g.First().Date, g.Sum(e => e.Amount)))
-            .ShouldBe([(new DateOnly(2026, 8, 10), 900m), (new DateOnly(2026, 9, 2), 1100m)], ignoreOrder: true);
-    }
-
-    [Fact]
-    public async Task R22_PayoutWithoutReport_StaysNeedsReconciliation()
-    {
-        Transaction(1850m, "UBER BV", "Payout", new DateOnly(2026, 9, 2));
-
+        Transaction(1850m, "UBER BV", "Payout", new DateOnly(2026, 8, 12));
         await Import();
 
-        LedgerEntry payout = await _db.LedgerEntries.SingleAsync();
-        (payout.TransactionType, payout.Source, payout.ReconciliationStatus, payout.SettlementGroupId)
-            .ShouldBe((LedgerTransactionType.PlatformSettlement, LedgerSource.Uber, ReconciliationStatus.NeedsReconciliation, (Guid?)null));
+        MonthReconciliationDto month = (await new GetMonthReconciliationQueryHandler(_db)
+            .Handle(new GetMonthReconciliationQuery(_pfa, "2026-08"), CancellationToken.None)).Value;
+
+        month.Controls.Single(c => c.Control == ReconciliationControl.UberDocuments).Passed.ShouldBeTrue();
+        ReconciliationControlDto payouts = month.Controls.Single(c => c.Control == ReconciliationControl.UnreconciledPayouts);
+        (payouts.Passed, payouts.Applicable).ShouldBe((true, true));
     }
 
-    [Fact]
-    public async Task R22_ReportWithoutCommissionInvoice_DoesNotSplit()
+    private LedgerEntry LegacyCommission(LedgerEntry gross, decimal amount, Guid group)
     {
-        Transaction(4650m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 9, 2));
-        Report(Platform.Bolt, income: 5000m, commission: 350m);
-
-        IReadOnlyList<LedgerImportResult> results = await Import();
-
-        (await _db.LedgerEntries.SingleAsync()).ReconciliationStatus.ShouldBe(ReconciliationStatus.NeedsReconciliation);
-        results.SelectMany(r => r.Notes).ShouldHaveSingleItem().ShouldContain("factura de comision");
-    }
-
-    [Fact]
-    public async Task R23_PayoutDifference_NeedsReview_WithoutEntries()
-    {
-        Transaction(900m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 8, 10));
-        Report(Platform.Bolt, income: 2500m, commission: 500m);
-        CommissionInvoice(Platform.Bolt);
-
-        IReadOnlyList<LedgerImportResult> results = await Import();
-
-        results.SelectMany(r => r.Notes).ShouldContain("Bolt 08.2026: payout-urile din bancă (900,00 lei) nu dau netul din raport (2.000,00 lei), diferență -1.100,00 lei.");
-        LedgerEntry payout = await _db.LedgerEntries.SingleAsync();
-        (payout.TransactionType, payout.ReconciliationStatus, payout.PlatformDocumentId)
-            .ShouldBe((LedgerTransactionType.PlatformSettlement, ReconciliationStatus.NeedsReview, (Guid?)null));
+        LedgerEntry commission = LedgerSupport.New(
+            _pfa, gross.Date, gross.Source, $"{gross.ExternalId}:fee", gross.DocumentLabel, gross.Counterparty, "Comision Bolt",
+            LedgerTransactionType.Expense, PaymentMethod.Bank, amount, "RON", LedgerEntryStatus.AutoImported, new HashSet<string>());
+        commission.BankTransactionId = gross.BankTransactionId;
+        commission.SettlementGroupId = group;
+        commission.Category = "PLATFORM_COMMISSION";
+        commission.DeductibleAmount = -amount;
+        commission.ReconciliationStatus = ReconciliationStatus.Matched;
+        return commission;
     }
 
     [Fact]
@@ -863,7 +838,7 @@ public sealed partial class LedgerTests : IDisposable
         [
             (-250m, ClientTransactionState.DocumentMissing),
             (-2000m, ClientTransactionState.Transfer),
-            (1850m, ClientTransactionState.PayoutPending),
+            (1850m, ClientTransactionState.PayoutReconciled),
             (4650m, ClientTransactionState.PayoutReconciled),
         ], ignoreOrder: true);
         view.Rows.Single(r => r.State == ClientTransactionState.DocumentMissing).LedgerEntryId.ShouldNotBeNull();
@@ -981,7 +956,7 @@ public sealed partial class LedgerTests : IDisposable
         _db.SaveChanges();
     }
 
-    private Guid Report(
+    private void Report(
         Platform platform,
         decimal income,
         decimal commission,
@@ -1019,7 +994,6 @@ public sealed partial class LedgerTests : IDisposable
             OtherAmountsJson = AccountingJson.Serialize(others ?? []),
         });
         _db.SaveChanges();
-        return document.Id;
     }
 
     private EFacturaMessage Invoice(string number, string supplier, string? cif, decimal total, DateOnly issued)

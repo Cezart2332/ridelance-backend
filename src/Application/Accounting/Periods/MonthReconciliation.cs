@@ -106,7 +106,7 @@ internal static class MonthReconciliation
             await WithFiscalMemoryAsync(db, pfaId, period, start, end, await CashRegisterAsync(db, pfaId, start, end, entries, cancellationToken), cancellationToken),
             await PlatformDocumentsAsync(db, pfaId, period, Platform.Bolt, entries, cancellationToken),
             await PlatformDocumentsAsync(db, pfaId, period, Platform.Uber, entries, cancellationToken),
-            await UnreconciledPayoutsAsync(db, pfaId, period, entries, cancellationToken),
+            UnreconciledPayouts(entries),
             await OpenTransactionsAsync(db, pfaId, start, end, entries, cancellationToken),
             await PlatformCashAsync(db, pfaId, period, start, end, cancellationToken),
             await BankBalanceAsync(db, pfaId, pfa.UserId, start, end, entries, options, cancellationToken),
@@ -328,7 +328,10 @@ internal static class MonthReconciliation
         return Math.Max(ledger, reports);
     }
 
-    /// <summary>Raportul fiscal și factura de comision ale platformei, încărcate și confirmate.</summary>
+    /// <summary>
+    /// Raportul fiscal și factura de comision ale platformei: doar la dosar. Venitul e suma intrată în bancă,
+    /// deci lipsa lor nu mai blochează luna; controlul spune doar ce e încărcat.
+    /// </summary>
     private static async Task<ReconciliationControlDto> PlatformDocumentsAsync(
         IApplicationDbContext db, Guid pfaId, string period, Platform platform, List<LedgerEntry> entries, CancellationToken cancellationToken)
     {
@@ -348,57 +351,39 @@ internal static class MonthReconciliation
         }
 
         bool Confirmed(PlatformDocumentType type) => documents.Any(d => d.DocumentType == type && d.Status is PlatformDocumentStatus.Confirmed or PlatformDocumentStatus.Locked);
-        List<string> missing = [];
-        if (!Confirmed(PlatformDocumentType.PlatformReport))
+        List<string> present = [];
+        if (Confirmed(PlatformDocumentType.PlatformReport))
         {
-            missing.Add("raportul fiscal");
+            present.Add("raportul fiscal");
         }
 
-        if (!Confirmed(PlatformDocumentType.CommissionInvoice))
+        if (Confirmed(PlatformDocumentType.CommissionInvoice))
         {
-            missing.Add("factura de comision");
+            present.Add("factura de comision");
         }
 
-        return missing.Count == 0
-            ? new ReconciliationControlDto(control, true, true, "Raportul și factura de comision sunt confirmate.")
-            : new ReconciliationControlDto(control, false, true, $"Lipsește {string.Join(" și ", missing)} (încărcat și confirmat).");
+        return new ReconciliationControlDto(control, true, true, present.Count == 0
+            ? "Venitul e suma intrată în bancă; raportul și factura de comision nu sunt la dosar."
+            : $"Venitul e suma intrată în bancă; la dosar: {string.Join(" și ", present)}.");
     }
 
     /// <summary>
-    /// R20/R22: niciun payout fără descompunere în venit brut și comision, și niciun raport confirmat al
-    /// lunii fără decontarea lui (QA 2): fără payout în bancă venitul nu e în ledger, deci luna nu e
-    /// reconciliată. „Toate reconciliate” doar când există payout-uri și toate sunt descompuse.
+    /// Încasările de la platforme intră ca venit direct din bancă. Rămân de rezolvat doar payout-urile
+    /// vechi, încă „de reconciliat”, pe care importul nu le-a putut converti (rând blocat).
     /// </summary>
-    private static async Task<ReconciliationControlDto> UnreconciledPayoutsAsync(
-        IApplicationDbContext db, Guid pfaId, string period, List<LedgerEntry> entries, CancellationToken cancellationToken)
+    private static ReconciliationControlDto UnreconciledPayouts(List<LedgerEntry> entries)
     {
         List<LedgerEntry> open = [.. entries.Where(e => e.TransactionType == LedgerTransactionType.PlatformSettlement)];
-        var reports = await db.PlatformDocuments.AsNoTracking()
-            .Where(d => d.PfaRegistrationId == pfaId && d.Period == period && d.DeletedAtUtc == null &&
-                        d.DocumentType == PlatformDocumentType.PlatformReport &&
-                        (d.Status == PlatformDocumentStatus.Confirmed || d.Status == PlatformDocumentStatus.Locked))
-            .Select(d => new { d.Platform, Settled = db.LedgerEntries.Any(e => e.PlatformDocumentId == d.Id && e.SettlementGroupId != null) })
-            .ToListAsync(cancellationToken);
-
-        List<string> parts = [];
         if (open.Count > 0)
         {
-            parts.Add($"{open.Count} payout-uri nereconciliate ({Lei(open.Sum(e => e.Amount))})");
+            return new ReconciliationControlDto(
+                ReconciliationControl.UnreconciledPayouts, false, true, $"{open.Count} payout-uri nereconciliate ({Lei(open.Sum(e => e.Amount))}).");
         }
 
-        parts.AddRange(reports
-            .Where(r => !r.Settled)
-            .Select(r => $"raportul {(r.Platform == Platform.Bolt ? "Bolt" : "Uber")} e confirmat, dar fără payout reconciliat în bancă: venitul lipsește din registre"));
-
-        if (parts.Count > 0)
-        {
-            return new ReconciliationControlDto(ReconciliationControl.UnreconciledPayouts, false, true, string.Join("; ", parts) + ".");
-        }
-
-        bool settled = reports.Count > 0 || entries.Any(e => e.SettlementGroupId is not null);
-        return settled
-            ? new ReconciliationControlDto(ReconciliationControl.UnreconciledPayouts, true, true, "Toate payout-urile sunt reconciliate.")
-            : new ReconciliationControlDto(ReconciliationControl.UnreconciledPayouts, true, false, "Fără payout-uri în lună.");
+        bool any = entries.Any(e => e.Source is LedgerSource.Bolt or LedgerSource.Uber && e.BankTransactionId != null);
+        return any
+            ? new ReconciliationControlDto(ReconciliationControl.UnreconciledPayouts, true, true, "Încasările de la platforme sunt în registre, din bancă.")
+            : new ReconciliationControlDto(ReconciliationControl.UnreconciledPayouts, true, false, "Fără încasări de la platforme în lună.");
     }
 
     /// <summary>Tranzacțiile fără document sau de verificat, plus propunerile de asociere fără răspuns.</summary>

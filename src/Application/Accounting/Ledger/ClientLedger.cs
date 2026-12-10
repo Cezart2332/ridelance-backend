@@ -28,7 +28,7 @@ public enum ClientTransactionState
     /// <summary>R20: payout identificat, așteaptă reconcilierea.</summary>
     PayoutPending = 4,
 
-    /// <summary>R21: payout reconciliat.</summary>
+    /// <summary>Încasarea de la platformă, trecută ca venit din bancă.</summary>
     PayoutReconciled = 5,
 
     /// <summary>R40, R41, R43: transfer cu titularul sau între conturile PFA.</summary>
@@ -110,6 +110,8 @@ internal static class ClientLedger
         {
             { StornoOfEntryId: not null } => ClientTransactionState.Correction,
             { TransactionType: LedgerTransactionType.PlatformSettlement } => ClientTransactionState.PayoutPending,
+            // Banii intrați de la Bolt / Uber sunt venit direct din bancă: plata e deja în registre.
+            { Source: LedgerSource.Bolt or LedgerSource.Uber, TransactionType: LedgerTransactionType.Income, BankTransactionId: not null } => ClientTransactionState.PayoutReconciled,
             // Transferul cu titularul propus din contrapartidă: pentru PFA e un transfer, contabilul îl confirmă.
             { ProposedClassification: BankClassification.OwnerWithdrawal or BankClassification.OwnerContribution or BankClassification.InternalTransfer } => ClientTransactionState.Transfer,
             // QA 10: plata fără document e „Document lipsă”, chiar dacă rândul e încă de verificat.

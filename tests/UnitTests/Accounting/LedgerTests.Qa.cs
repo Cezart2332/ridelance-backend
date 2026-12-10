@@ -173,43 +173,38 @@ public sealed partial class LedgerTests
     }
 
     /// <summary>
-    /// QA 2: raportul Bolt 20.758,20 (comision 2.273,23) și Uber 4.173,86 (comision 557,31), cu payout-urile din
-    /// bancă, devin venit brut + comision cu același grup de decontare, la data decontării; netul = payout-ul.
+    /// QA 2, regula nouă: payout-urile Bolt 18.484,97 și Uber 3.616,55 din bancă sunt venitul, la data din extras.
+    /// Rapoartele (brut 20.758,20 și 4.173,86) și facturile de comision rămân la dosar; comisionul nu e cheltuială.
     /// </summary>
     [Fact]
-    public async Task QA2_PlatformReportsWithPayoutsBecomeIncomeAndCommission()
+    public async Task QA2_PlatformInflowsAreIncomeAtTheBankAmount()
     {
         SeedQa();
         await Import();
 
-        List<LedgerEntry> settled = await _db.LedgerEntries.Where(e => e.SettlementGroupId != null).ToListAsync();
-        settled.Where(e => e.TransactionType == LedgerTransactionType.Income).Select(e => e.Amount).OrderBy(a => a).ShouldBe([4173.86m, 20758.20m]);
-        settled.Where(e => e.TransactionType == LedgerTransactionType.Expense).Select(e => e.Amount).OrderBy(a => a).ShouldBe([-2273.23m, -557.31m]);
-        settled.GroupBy(e => e.SettlementGroupId).Select(g => g.Sum(e => e.Amount)).OrderBy(a => a).ShouldBe([3616.55m, 18484.97m]);
-        settled.ShouldAllBe(e => e.Date == new DateOnly(2026, 8, 31));
+        List<LedgerEntry> platform = await _db.LedgerEntries.Where(e => e.Source == LedgerSource.Bolt || e.Source == LedgerSource.Uber).ToListAsync();
+        platform.Select(e => (e.TransactionType, e.Amount)).OrderBy(x => x.Amount)
+            .ShouldBe([(LedgerTransactionType.Income, 3616.55m), (LedgerTransactionType.Income, 18484.97m)]);
+        platform.ShouldAllBe(e => e.SettlementGroupId == null && e.Date == new DateOnly(2026, 8, 31));
 
         RjipMonthTotal august = (await RjipOf(new DateOnly(2026, 8, 1), new DateOnly(2026, 8, 31))).MonthTotals.ShouldHaveSingleItem();
-        august.BankIn.ShouldBe(24932.06m);
-        (await RefNow()).Rows[0].Value.ShouldBe(24932.06m);
+        august.BankIn.ShouldBe(22101.52m);
+        (await RefNow()).Rows[0].Value.ShouldBe(22101.52m);
 
         ReconciliationControlDto payouts = (await MonthOf("2026-08")).Controls.Single(c => c.Control == ReconciliationControl.UnreconciledPayouts);
-        (payouts.Passed, payouts.Detail).ShouldBe((true, "Toate payout-urile sunt reconciliate."));
+        payouts.Passed.ShouldBeTrue();
     }
 
-    /// <summary>QA 2: rapoarte confirmate fără payout în bancă → nu „toate reconciliate”, venitul lipsește și luna nu se închide.</summary>
+    /// <summary>QA 2: rapoarte confirmate fără bani în bancă → nimic în registre; raportul nu creează venit.</summary>
     [Fact]
-    public async Task QA2_ConfirmedReportsWithoutPayoutsAreNotReconciled()
+    public async Task QA2_ConfirmedReportsWithoutInflowsCreateNothing()
     {
         SeedQa(payouts: false);
         await Import();
 
-        (await _db.LedgerEntries.AnyAsync(e => e.SettlementGroupId != null)).ShouldBeFalse();
-        MonthReconciliationDto month = await MonthOf("2026-08");
-        ReconciliationControlDto payouts = month.Controls.Single(c => c.Control == ReconciliationControl.UnreconciledPayouts);
-        payouts.Passed.ShouldBeFalse();
-        payouts.Detail.ShouldContain("raportul Bolt e confirmat, dar fără payout reconciliat în bancă");
-        payouts.Detail.ShouldContain("raportul Uber e confirmat");
-        month.CanClose.ShouldBeFalse();
+        (await _db.LedgerEntries.AnyAsync(e => e.Source == LedgerSource.Bolt || e.Source == LedgerSource.Uber)).ShouldBeFalse();
+        ReconciliationControlDto payouts = (await MonthOf("2026-08")).Controls.Single(c => c.Control == ReconciliationControl.UnreconciledPayouts);
+        (payouts.Passed, payouts.Applicable).ShouldBe((true, false));
     }
 
     /// <summary>

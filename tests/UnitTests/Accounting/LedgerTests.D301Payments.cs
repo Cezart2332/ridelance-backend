@@ -145,18 +145,18 @@ public sealed partial class LedgerTests
         entry.TransactionType.ShouldBe(LedgerTransactionType.Tax);
     }
 
+    /// <summary>Uber: decontul din bancă e venitul; raportul (42.582) și comisionul (9.973,50) nu intră în REF.</summary>
     [Fact]
-    public async Task Uber_TotalIncomeIncludesOtherServices_AndProducesGrossIncomeAndDeductibleCommission()
+    public async Task Uber_IncomeIsTheBankSettlement_AndTheCommissionIsNotAnExpense()
     {
         Report(Platform.Uber, 42582, 9973.50m);
         CommissionInvoice(Platform.Uber);
         Transaction(32608.50m, "UBER BV", "Decont august", new DateOnly(2026, 9, 2));
         await Import();
         Application.Accounting.Contracts.RefView fiscal = (await new GetRefQueryHandler(_db).Handle(new GetRefQuery(_pfa, 2026), CancellationToken.None)).Value;
-        fiscal.Rows[0].Value.ShouldBe(42582);
-        fiscal.Rows[1].Value.ShouldBe(9973.50m);
-        fiscal.Rows[2].Value.ShouldBe(32608.50m);
+        fiscal.Rows[0].Value.ShouldBe(32608.50m);
+        fiscal.Rows[1].Value.ShouldBe(0m);
         await Import();
-        (await _db.LedgerEntries.CountAsync()).ShouldBe(2);
+        (await _db.LedgerEntries.CountAsync()).ShouldBe(1);
     }
 }

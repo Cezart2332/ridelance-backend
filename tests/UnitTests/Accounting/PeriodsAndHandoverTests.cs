@@ -84,7 +84,7 @@ public sealed class PeriodsAndHandoverTests : IDisposable
         periods.Single(p => p.Period == "2026-07").Status.ShouldBe(AccountingPeriodStatus.Open);
     }
 
-    /// <summary>Scenariul 10: payout Uber fără raport → „Închide luna” blocat.</summary>
+    /// <summary>Scenariul 10: un payout vechi rămas „de reconciliat” (rând blocat la conversie) → „Închide luna” blocat.</summary>
     [Fact]
     public async Task R22_UnreconciledPayout_BlocksClosingTheMonth()
     {
@@ -96,7 +96,7 @@ public sealed class PeriodsAndHandoverTests : IDisposable
 
         month.CanClose.ShouldBeFalse();
         Control(month, ReconciliationControl.UnreconciledPayouts).Passed.ShouldBeFalse();
-        Control(month, ReconciliationControl.UberDocuments).Passed.ShouldBeFalse(); // activitate Uber, fără raport
+        Control(month, ReconciliationControl.UberDocuments).Passed.ShouldBeTrue(); // raportul e doar la dosar
         month.Payouts.ShouldHaveSingleItem().ShouldBe(new PayoutReconciliationDto(payout.BankTransactionId!.Value, payout.Date, LedgerSource.Uber, 1850m, null, null, null, ReconciliationStatus.NeedsReconciliation));
         (await Close("2026-08")).Error.Code.ShouldBe("Accounting.MonthNotReconciled");
         (await _db.PfaAccountingPeriods.AnyAsync()).ShouldBeFalse();
