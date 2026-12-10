@@ -562,6 +562,7 @@ public sealed record ManualAssetRequest(
 /// <param name="Exception">De rezolvat înainte de închiderea lunii; <c>null</c> = în regulă.</param>
 /// <param name="BankDetails">Textul brut al băncii, doar pentru ecran (nu intră în export).</param>
 /// <param name="Proposal">Clasificarea propusă din contrapartidă, încă neconfirmată.</param>
+/// <param name="Source">Documentul care justifică rândul (factura e-Factura, bonul, raportul Z), dacă există.</param>
 public sealed record RjipRow(
     Guid LedgerEntryId,
     DateOnly Date,
@@ -574,7 +575,21 @@ public sealed record RjipRow(
     int No = 0,
     Registers.RegisterExceptionKind? Exception = null,
     string? BankDetails = null,
-    BankClassification? Proposal = null);
+    BankClassification? Proposal = null,
+    RjipDocumentRef? Source = null);
+
+/// <summary>Unde se deschide documentul unui rând RJIP.</summary>
+[System.Text.Json.Serialization.JsonConverter(typeof(SharedKernel.UpperSnakeCaseEnumConverter<RjipDocumentKind>))]
+public enum RjipDocumentKind
+{
+    /// <summary>Factura din e-Factura: <c>accounting/efactura/{id}/pdf</c>.</summary>
+    EFactura = 0,
+
+    /// <summary>Un fișier încărcat (bon, factură, raport Z): <c>documents/{id}/download</c>.</summary>
+    Document = 1,
+}
+
+public sealed record RjipDocumentRef(RjipDocumentKind Kind, Guid Id);
 
 public sealed record RjipMonthTotal(string Period, decimal CashIn, decimal CashOut, decimal BankIn, decimal BankOut);
 

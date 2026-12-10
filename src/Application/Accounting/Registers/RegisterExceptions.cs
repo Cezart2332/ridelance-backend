@@ -1,6 +1,8 @@
 using Application.Abstractions.Authentication;
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
+using Application.Abstractions.Services;
+using Application.Accounting.Contracts;
 using Application.Accounting.Documents;
 using Application.Accounting.Ledger;
 using Domain.Accounting;
@@ -13,8 +15,14 @@ namespace Application.Accounting.Registers;
 /// <summary>O clasificare posibilă, cu explicația ei din RJIP.</summary>
 public sealed record ClassificationOptionDto(BankClassification Classification, string Label);
 
+/// <summary>O factură e-Factura care poate fi cea plătită.</summary>
+/// <param name="Due">Cât mai era de plată din ea.</param>
+public sealed record InvoiceOptionDto(Guid EFacturaMessageId, string? Number, DateOnly? IssueDate, string? Supplier, decimal Total, decimal Due);
+
 /// <summary>Un rând de rezolvat: tranzacția, textul băncii și propunerea, dacă există.</summary>
 /// <param name="CanApplyToSimilar">Are contrapartidă recunoscută (nume sau IBAN): se poate salva regula.</param>
+/// <param name="Reason">Motivul concret pentru care rândul n-a putut fi rezolvat automat.</param>
+/// <param name="Invoices">La <see cref="RegisterExceptionKind.InvoiceToChoose"/>: facturile dintre care se alege.</param>
 public sealed record RegisterExceptionItemDto(
     Guid LedgerEntryId,
     DateOnly Date,
@@ -22,7 +30,9 @@ public sealed record RegisterExceptionItemDto(
     string BankDetails,
     ClassificationOptionDto? Proposal,
     IReadOnlyList<ClassificationOptionDto> Options,
-    bool CanApplyToSimilar);
+    bool CanApplyToSimilar,
+    string Reason = "",
+    IReadOnlyList<InvoiceOptionDto>? Invoices = null);
 
 public sealed record RegisterExceptionGroupDto(RegisterExceptionKind Kind, string Label, IReadOnlyList<RegisterExceptionItemDto> Items);
 
@@ -36,6 +46,7 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
 {
     private static readonly (RegisterExceptionKind Kind, string Label)[] Order =
     [
+        (RegisterExceptionKind.InvoiceToChoose, "Factură de ales"),
         (RegisterExceptionKind.UnidentifiedIncome, "Încasări neidentificate"),
         (RegisterExceptionKind.UnclassifiedPayment, "Plăți neclasificate"),
         (RegisterExceptionKind.TransferToConfirm, "Transferuri de confirmat"),
@@ -54,12 +65,13 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
         var end = new DateOnly(query.Year, 12, 31);
         List<LedgerEntry> entries = await RegisterExceptionData.CandidatesAsync(db, query.PfaId, start, end, cancellationToken);
         Dictionary<Guid, BankTransaction> transactions = await RegisterExceptionData.TransactionsAsync(db, entries, cancellationToken);
+        IReadOnlyDictionary<Guid, IReadOnlyList<EFacturaMessage>> choices = await RegisterExceptionData.InvoiceChoicesAsync(db, query.PfaId, entries, cancellationToken);
 
         List<(RegisterExceptionKind Kind, RegisterExceptionItemDto Item)> items = [.. entries
-            .Select(entry => (Entry: entry, Kind: RjipExplanations.ExceptionOf(entry)))
+            .Select(entry => (Entry: entry, Kind: choices.ContainsKey(entry.Id) ? RegisterExceptionKind.InvoiceToChoose : RjipExplanations.ExceptionOf(entry)))
             .Where(pair => pair.Kind is not null)
             .OrderBy(pair => pair.Entry.Date)
-            .Select(pair => (pair.Kind!.Value, Item(pair.Entry, transactions.GetValueOrDefault(pair.Entry.BankTransactionId ?? Guid.Empty))))];
+            .Select(pair => (pair.Kind!.Value, Item(pair.Entry, pair.Kind!.Value, transactions.GetValueOrDefault(pair.Entry.BankTransactionId ?? Guid.Empty), choices.GetValueOrDefault(pair.Entry.Id))))];
 
         List<RegisterExceptionGroupDto> groups = [.. Order
             .Select(group => new RegisterExceptionGroupDto(group.Kind, group.Label, [.. items.Where(i => i.Kind == group.Kind).Select(i => i.Item)]))
@@ -67,7 +79,7 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
         return new RegisterExceptionsDto(query.PfaId, query.Year, items.Count, groups);
     }
 
-    private static RegisterExceptionItemDto Item(LedgerEntry entry, BankTransaction? transaction)
+    private static RegisterExceptionItemDto Item(LedgerEntry entry, RegisterExceptionKind kind, BankTransaction? transaction, IReadOnlyList<EFacturaMessage>? invoices)
     {
         bool bank = entry.Source == LedgerSource.Bank && transaction is not null;
         string details = transaction is null
@@ -80,7 +92,25 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
             details.Length > 0 ? details : entry.Description,
             entry.ProposedClassification is { } proposal ? Option(proposal) : null,
             bank ? [.. BankClassifications.OptionsFor(entry.Amount).Select(Option)] : [],
-            bank && (CounterpartyRules.NameKey(transaction!.CounterpartyName, transaction.RemittanceInfo).Length >= 3 || transaction.CounterpartyIban is not null));
+            bank && (CounterpartyRules.NameKey(transaction!.CounterpartyName, transaction.RemittanceInfo).Length >= 3 || transaction.CounterpartyIban is not null),
+            Reason(entry, kind, transaction, invoices),
+            invoices?.Select(i => new InvoiceOptionDto(i.Id, i.InvoiceNumber, i.IssueDate, i.SupplierName, i.TotalAmount ?? 0, (i.TotalAmount ?? 0) - i.PaidAmount)).ToList());
+    }
+
+    /// <summary>De ce n-a putut fi rezolvat automat, în cuvintele adminului.</summary>
+    private static string Reason(LedgerEntry entry, RegisterExceptionKind kind, BankTransaction? transaction, IReadOnlyList<EFacturaMessage>? invoices)
+    {
+        string who = transaction?.CounterpartyName ?? entry.Counterparty ?? "contrapartidă necunoscută";
+        return kind switch
+        {
+            RegisterExceptionKind.InvoiceToChoose when invoices is { Count: > 0 } => InvoiceMatching.Question(entry, invoices),
+            RegisterExceptionKind.UnidentifiedIncome => $"Încasare de la {who}: nu e platformă, titular sau client cunoscut. Ce fel de încasare e?",
+            RegisterExceptionKind.UnclassifiedPayment => $"Furnizor necunoscut ({who}): alege categoria plății.",
+            RegisterExceptionKind.TransferToConfirm => $"Transfer propus ({who}): confirmă că e transfer, nu cheltuială.",
+            RegisterExceptionKind.MissingDocument => $"Plată fără document către {who}: nicio factură e-Factura sau bon nu se potrivește.",
+            RegisterExceptionKind.UnreconciledPayout => "Payout vechi rămas de reconciliat într-un rând blocat.",
+            _ => string.Empty,
+        };
     }
 
     private static ClassificationOptionDto Option(BankClassification classification) => new(classification, BankClassifications.Label(classification));
@@ -88,6 +118,26 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
 
 internal static class RegisterExceptionData
 {
+    /// <summary>Plățile cu mai multe facturi e-Factura posibile (aceleași reguli ca importul), cu facturile.</summary>
+    public static async Task<IReadOnlyDictionary<Guid, IReadOnlyList<EFacturaMessage>>> InvoiceChoicesAsync(
+        IApplicationDbContext db, Guid pfaId, IEnumerable<LedgerEntry> entries, CancellationToken cancellationToken)
+    {
+        List<LedgerEntry> payments = [.. entries.Where(InvoiceMatching.IsOpenPayment)];
+        if (payments.Count == 0)
+        {
+            return new Dictionary<Guid, IReadOnlyList<EFacturaMessage>>();
+        }
+
+        List<EFacturaMessage> invoices = await InvoiceMatching.OpenInvoicesAsync(db, pfaId, cancellationToken, tracking: false);
+        if (invoices.Count == 0)
+        {
+            return new Dictionary<Guid, IReadOnlyList<EFacturaMessage>>();
+        }
+
+        Dictionary<Guid, string> ibans = await InvoiceMatching.PayeeIbansAsync(db, payments, cancellationToken);
+        return InvoiceMatching.Resolve(InvoiceMatching.Candidates(invoices, payments, ibans)).Ambiguous;
+    }
+
     /// <summary>Înregistrările care pot fi excepții (aceeași regulă ca numărătoarea din panou).</summary>
     public static Task<List<LedgerEntry>> CandidatesAsync(IApplicationDbContext db, Guid pfaId, DateOnly start, DateOnly end, CancellationToken cancellationToken) =>
         db.LedgerEntries.AsNoTracking()
@@ -233,4 +283,71 @@ internal sealed class ClassifyBankEntryCommandHandler(IApplicationDbContext db, 
         AccountingAudit.Record(db, entry.PfaRegistrationId, nameof(LedgerEntry), entry.Id, "CLASSIFY", before,
             new { entry.TransactionType, entry.Category, entry.ReconciliationStatus, classification, ruleId }, null, userContext.UserId);
     }
+}
+
+/// <summary>
+/// <c>POST /accounting/ledger-entries/{id}/invoice</c> — răspunsul la „Care factură a fost plătită?”: plata
+/// se leagă de factura aleasă (tranșă dacă e mai mică decât restul), apoi potrivirile se reiau.
+/// </summary>
+public sealed record LinkPaymentToInvoiceCommand(Guid LedgerEntryId, Guid EFacturaMessageId) : ICommand<LedgerEntryDto>;
+
+internal sealed class LinkPaymentToInvoiceCommandHandler(IApplicationDbContext db, IUserContext userContext, ILedgerRefresh? refresh = null)
+    : ICommandHandler<LinkPaymentToInvoiceCommand, LedgerEntryDto>
+{
+    public async Task<Result<LedgerEntryDto>> Handle(LinkPaymentToInvoiceCommand command, CancellationToken cancellationToken)
+    {
+        LedgerEntry? entry = await db.LedgerEntries.SingleOrDefaultAsync(e => e.Id == command.LedgerEntryId, cancellationToken);
+        if (entry is null)
+        {
+            return Result.Failure<LedgerEntryDto>(ClassificationErrors.NotFound);
+        }
+
+        if (entry.Status == LedgerEntryStatus.Locked || entry.ClosedPeriodFlag)
+        {
+            return Result.Failure<LedgerEntryDto>(ClassificationErrors.Locked);
+        }
+
+        Result writable = await PlatformDocumentSupport.EnsureWritableAsync(db, entry.PfaRegistrationId, entry.AccountingPeriod, cancellationToken);
+        if (writable.IsFailure)
+        {
+            return Result.Failure<LedgerEntryDto>(writable.Error.Code == "Accounting.PeriodClosed" ? ClassificationErrors.Locked : writable.Error);
+        }
+
+        if (!InvoiceMatching.IsOpenPayment(entry))
+        {
+            return Result.Failure<LedgerEntryDto>(InvoiceLinkErrors.NotOpenPayment);
+        }
+
+        EFacturaMessage? invoice = (await InvoiceMatching.OpenInvoicesAsync(db, entry.PfaRegistrationId, cancellationToken))
+            .SingleOrDefault(i => i.Id == command.EFacturaMessageId);
+        if (invoice is null)
+        {
+            return Result.Failure<LedgerEntryDto>(InvoiceLinkErrors.InvoiceNotOpen);
+        }
+
+        decimal due = invoice.TotalAmount!.Value - invoice.PaidAmount;
+        decimal paid = Math.Abs(entry.Amount);
+        if (paid > due)
+        {
+            return Result.Failure<LedgerEntryDto>(InvoiceLinkErrors.MoreThanDue);
+        }
+
+        var before = new { entry.EFacturaMessageId, entry.ReconciliationStatus, entry.Description };
+        InvoiceMatching.Link(invoice, entry, paid < due);
+        DeductibilityService.Resolve(entry, await LedgerSupport.RulesAsync(db, entry.PfaRegistrationId, cancellationToken));
+        AccountingAudit.Record(db, entry.PfaRegistrationId, nameof(LedgerEntry), entry.Id, "LINK_INVOICE", before,
+            new { entry.EFacturaMessageId, entry.ReconciliationStatus, entry.Description }, "Factura aleasă de admin.", userContext.UserId);
+        await db.SaveChangesAsync(cancellationToken);
+        refresh?.Request(entry.PfaRegistrationId);
+        return await LedgerSupport.DtoAsync(db, entry.Id, cancellationToken);
+    }
+}
+
+internal static class InvoiceLinkErrors
+{
+    public static readonly Error NotOpenPayment = Error.Problem("Accounting.InvoiceLinkNotPayment", "Se leagă de o factură doar o plată din bancă încă fără document.");
+
+    public static readonly Error InvoiceNotOpen = Error.Problem("Accounting.InvoiceLinkNotOpen", "Factura nu e o factură primită cu rest de plată.");
+
+    public static readonly Error MoreThanDue = Error.Problem("Accounting.InvoiceLinkMoreThanDue", "Plata e mai mare decât restul de plată al facturii.");
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Linq.Expressions;
 using System.Text.RegularExpressions;
 using Application.Abstractions.Data;
 using Domain.Accounting;
@@ -53,18 +54,25 @@ internal static class InvoiceMatching
             .ToListAsync(cancellationToken);
     }
 
+    /// <summary>Plata bancară încă fără document, dintr-o lună deschisă.</summary>
+    private static readonly Expression<Func<LedgerEntry, bool>> OpenPayment = e =>
+        e.Source == LedgerSource.Bank &&
+        e.TransactionType == LedgerTransactionType.Expense &&
+        e.BankTransactionId != null &&
+        e.EFacturaMessageId == null &&
+        e.SourceDocumentId == null &&
+        e.StornoOfEntryId == null &&
+        e.ReconciliationStatus == ReconciliationStatus.Unmatched &&
+        e.Status != LedgerEntryStatus.Locked &&
+        !e.ClosedPeriodFlag;
+
+    private static readonly Func<LedgerEntry, bool> IsOpen = OpenPayment.Compile();
+
     /// <summary>Plățile bancare încă fără document, din lunile deschise.</summary>
     public static IQueryable<LedgerEntry> OpenPayments(IQueryable<LedgerEntry> entries, Guid pfaId) =>
-        entries.Where(e => e.PfaRegistrationId == pfaId &&
-                           e.Source == LedgerSource.Bank &&
-                           e.TransactionType == LedgerTransactionType.Expense &&
-                           e.BankTransactionId != null &&
-                           e.EFacturaMessageId == null &&
-                           e.SourceDocumentId == null &&
-                           e.StornoOfEntryId == null &&
-                           e.ReconciliationStatus == ReconciliationStatus.Unmatched &&
-                           e.Status != LedgerEntryStatus.Locked &&
-                           !e.ClosedPeriodFlag);
+        entries.Where(e => e.PfaRegistrationId == pfaId).Where(OpenPayment);
+
+    public static bool IsOpenPayment(LedgerEntry entry) => IsOpen(entry);
 
     /// <summary>IBAN-ul beneficiarului fiecărei plăți, din tranzacția bancară.</summary>
     public static async Task<Dictionary<Guid, string>> PayeeIbansAsync(IApplicationDbContext db, IEnumerable<LedgerEntry> payments, CancellationToken cancellationToken)

@@ -15,6 +15,8 @@ internal sealed class RegisterEndpoints : IEndpoint
 {
     public sealed record ClassifyRequest(Domain.Accounting.BankClassification Classification, bool ApplyToSimilar);
 
+    public sealed record InvoiceLinkRequest(Guid EFacturaMessageId);
+
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
         RouteGroupBuilder group = app.MapGroup("accounting/pfas/{pfaId:guid}")
@@ -33,6 +35,15 @@ internal sealed class RegisterEndpoints : IEndpoint
             ICommandHandler<ClassifyBankEntryCommand, ClassificationResultDto> handler,
             CancellationToken cancellationToken) =>
             (await handler.Handle(new ClassifyBankEntryCommand(id, request.Classification, request.ApplyToSimilar), cancellationToken)).Match(Results.Ok, CustomResults.Problem))
+            .RequireAuthorization(Permissions.ManageAccounting)
+            .WithTags(Tags.Accounting);
+
+        app.MapPost("accounting/ledger-entries/{id:guid}/invoice", async (
+            Guid id,
+            InvoiceLinkRequest request,
+            ICommandHandler<LinkPaymentToInvoiceCommand, LedgerEntryDto> handler,
+            CancellationToken cancellationToken) =>
+            (await handler.Handle(new LinkPaymentToInvoiceCommand(id, request.EFacturaMessageId), cancellationToken)).Match(Results.Ok, CustomResults.Problem))
             .RequireAuthorization(Permissions.ManageAccounting)
             .WithTags(Tags.Accounting);
 

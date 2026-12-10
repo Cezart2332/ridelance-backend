@@ -209,7 +209,8 @@ internal sealed class GetRjipQueryHandler(IApplicationDbContext db, Microsoft.Ex
             0,
             RjipExplanations.ExceptionOf(entry),
             RjipExplanations.BankDetails(entry, sources),
-            entry.ProposedClassification);
+            entry.ProposedClassification,
+            sources.DocumentOf(entry));
     }
 }
 

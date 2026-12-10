@@ -1,4 +1,6 @@
+using Application.Accounting.Contracts;
 using Application.Accounting.Ledger;
+using Application.Accounting.Registers;
 using Domain.Accounting;
 using Microsoft.EntityFrameworkCore;
 using Shouldly;
@@ -113,5 +115,47 @@ public sealed partial class LedgerTests
         LedgerEntry payment = await _db.LedgerEntries.SingleAsync();
         payment.EFacturaMessageId.ShouldBeNull();
         (await _db.EFacturaMessages.AllAsync(m => m.PaymentStatus == InvoicePaymentStatus.Unpaid)).ShouldBeTrue();
+    }
+
+    /// <summary>
+    /// Faza 4: plata cu două facturi posibile apare în „De rezolvat” cu întrebarea exactă și facturile de ales;
+    /// răspunsul o leagă imediat, iar rândul RJIP deschide factura.
+    /// </summary>
+    [Fact]
+    public async Task The_admin_chooses_the_invoice_and_the_rjip_row_opens_it()
+    {
+        Invoice("OR-1", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 9, 5));
+        EFacturaMessage october = Invoice("OR-2", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 10, 5));
+        Transaction(-715m, "ORANGE ROMANIA SA", "Plata factura", new DateOnly(2026, 10, 12));
+        await Import();
+        LedgerEntry payment = await _db.LedgerEntries.SingleAsync();
+
+        RegisterExceptionsDto queue = (await new GetRegisterExceptionsQueryHandler(_db).Handle(new GetRegisterExceptionsQuery(_pfa, 2026), CancellationToken.None)).Value;
+        RegisterExceptionGroupDto group = queue.Groups.ShouldHaveSingleItem();
+        group.Kind.ShouldBe(RegisterExceptionKind.InvoiceToChoose);
+        RegisterExceptionItemDto item = group.Items.ShouldHaveSingleItem();
+        item.Reason.ShouldBe("Plata de 715,00 lei din 12.10.2026 către Orange Romania SA: 2 facturi posibile. Care factură a fost plătită?");
+        item.Invoices!.Select(i => i.Number).ShouldBe(["OR-1", "OR-2"]);
+
+        var link = new LinkPaymentToInvoiceCommandHandler(_db, new FixedUser(_accountant));
+        (await link.Handle(new LinkPaymentToInvoiceCommand(payment.Id, october.Id), CancellationToken.None)).IsSuccess.ShouldBeTrue();
+        (await link.Handle(new LinkPaymentToInvoiceCommand(payment.Id, october.Id), CancellationToken.None)).Error.Code.ShouldBe("Accounting.InvoiceLinkNotPayment");
+
+        (await new GetRegisterExceptionsQueryHandler(_db).Handle(new GetRegisterExceptionsQuery(_pfa, 2026), CancellationToken.None)).Value.Total.ShouldBe(0);
+        RjipRow row = (await new GetRjipQueryHandler(_db).Handle(new GetRjipQuery(_pfa, new DateOnly(2026, 10, 1), new DateOnly(2026, 10, 31)), CancellationToken.None))
+            .Value.Rows.ShouldHaveSingleItem();
+        (row.Source, row.Exception).ShouldBe((new RjipDocumentRef(RjipDocumentKind.EFactura, october.Id), (RegisterExceptionKind?)null));
+    }
+
+    /// <summary>Plata fără nicio factură are motivul concret, nu doar „document lipsă”.</summary>
+    [Fact]
+    public async Task A_payment_without_any_invoice_says_why()
+    {
+        Transaction(-80m, "MAGAZIN PIESE SRL", "Plata card", new DateOnly(2026, 10, 12));
+        await Import();
+
+        RegisterExceptionItemDto item = (await new GetRegisterExceptionsQueryHandler(_db).Handle(new GetRegisterExceptionsQuery(_pfa, 2026), CancellationToken.None))
+            .Value.Groups.SelectMany(g => g.Items).ShouldHaveSingleItem();
+        item.Reason.ShouldContain("MAGAZIN PIESE SRL");
     }
 }

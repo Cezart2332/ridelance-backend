@@ -16,15 +16,41 @@ public enum RegisterExceptionKind
     MissingDocument = 2,
     TransferToConfirm = 3,
     UnreconciledPayout = 4,
+
+    /// <summary>Plata se potrivește cu mai multe facturi e-Factura: adminul alege care a fost plătită.</summary>
+    InvoiceToChoose = 5,
 }
 
 /// <summary>Tranzacția bancară a unei înregistrări: referința de la provider și textul brut al băncii.</summary>
 internal sealed record BankReference(string ProviderTransactionId, string? Details);
 
 /// <summary>Ce mai trebuie RJIP-ului în afară de ledger: etichetele categoriilor și tranzacțiile bancare.</summary>
-internal sealed record RjipSources(IReadOnlyDictionary<string, string> CategoryLabels, IReadOnlyDictionary<Guid, BankReference> Bank)
+/// <param name="ZDocuments">Fișierul raportului Z, după înregistrarea lui din ledger.</param>
+internal sealed record RjipSources(
+    IReadOnlyDictionary<string, string> CategoryLabels,
+    IReadOnlyDictionary<Guid, BankReference> Bank,
+    IReadOnlyDictionary<Guid, Guid>? ZDocuments = null)
 {
     public static readonly RjipSources Empty = new(new Dictionary<string, string>(), new Dictionary<Guid, BankReference>());
+
+    /// <summary>Documentul care justifică înregistrarea: factura e-Factura, fișierul încărcat sau raportul Z.</summary>
+    public RjipDocumentRef? DocumentOf(LedgerEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.EFacturaMessageId is { } invoice)
+        {
+            return new RjipDocumentRef(RjipDocumentKind.EFactura, invoice);
+        }
+
+        if (entry.SourceDocumentId is { } document)
+        {
+            return new RjipDocumentRef(RjipDocumentKind.Document, document);
+        }
+
+        return ZDocuments?.GetValueOrDefault(entry.Id) is { } z && z != Guid.Empty
+            ? new RjipDocumentRef(RjipDocumentKind.Document, z)
+            : null;
+    }
 
     public static async Task<RjipSources> LoadAsync(IApplicationDbContext db, IEnumerable<RegisterEntry> entries, CancellationToken cancellationToken)
     {
@@ -39,13 +65,21 @@ internal sealed record RjipSources(IReadOnlyDictionary<string, string> CategoryL
             .GroupBy(r => r.Category)
             .Select(g => new { Category = g.Key, Label = g.OrderByDescending(r => r.ValidFrom).Select(r => r.Label).First() })
             .ToDictionaryAsync(r => r.Category, r => r.Label, cancellationToken);
+        List<Guid> cash = [.. entries.Where(e => e.Entry.Source == LedgerSource.CashZ).Select(e => e.Entry.Id).Distinct()];
+        var zReports = cash.Count == 0
+            ? []
+            : await db.ZReports.AsNoTracking()
+                .Where(z => z.LedgerEntryId != null && cash.Contains(z.LedgerEntryId.Value) && z.DocumentId != null)
+                .Select(z => new { EntryId = z.LedgerEntryId!.Value, DocumentId = z.DocumentId!.Value })
+                .ToListAsync(cancellationToken);
         return new RjipSources(
             labels,
             transactions.ToDictionary(
                 t => t.Id,
                 t => new BankReference(
                     t.ProviderTransactionId,
-                    string.Join(" · ", new[] { t.CounterpartyName, t.RemittanceInfo }.Where(text => !string.IsNullOrWhiteSpace(text))))));
+                    string.Join(" · ", new[] { t.CounterpartyName, t.RemittanceInfo }.Where(text => !string.IsNullOrWhiteSpace(text))))),
+            zReports.GroupBy(z => z.EntryId).ToDictionary(g => g.Key, g => g.First().DocumentId));
     }
 }
 
