@@ -193,8 +193,10 @@ public sealed partial class LedgerTests : IDisposable
     [Fact]
     public async Task Platform_inflow_is_income_at_the_bank_amount_without_the_report()
     {
-        Transaction(2235.35m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 12, 2));
-        Report(Platform.Bolt, income: 3500m, commission: 314.43m);
+        const decimal bank = 2235.35m, gross = 3500m, commission = 314.43m;
+        (gross - commission - bank).ShouldBe(950.22m); // diferența dintre netul raportului și banca
+        Transaction(bank, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 12, 2));
+        Report(Platform.Bolt, income: gross, commission: commission);
         CommissionInvoice(Platform.Bolt);
 
         IReadOnlyList<LedgerImportResult> results = await Import();
@@ -207,6 +209,11 @@ public sealed partial class LedgerTests : IDisposable
             .ShouldBe((LedgerTransactionType.Income, LedgerSource.Bolt, 2235.35m, new DateOnly(2026, 12, 2), ReconciliationStatus.Matched, 2235.35m));
         (income.PlatformDocumentId, income.SettlementGroupId, income.DeductibleAmount).ShouldBe(((Guid?)null, (Guid?)null, (decimal?)null));
         income.Description.ShouldStartWith("Încasare Bolt din curse");
+        // Cei 950,22 lei nu apar nicăieri: nicio înregistrare, nimic în REF peste suma din bancă.
+        (await _db.LedgerEntries.CountAsync()).ShouldBe(1);
+        (await _db.LedgerEntries.AnyAsync(e => e.Amount == 950.22m || e.Amount == -950.22m)).ShouldBeFalse();
+        RefView fiscal = (await new GetRefQueryHandler(_db).Handle(new GetRefQuery(_pfa, 2026), CancellationToken.None)).Value;
+        (fiscal.Rows[0].Value, fiscal.Rows[1].Value).ShouldBe((bank, 0m));
     }
 
     /// <summary>Suma returnată de Bolt pentru impozitul de 2% vine în aceeași plată, deci rămâne în venit.</summary>

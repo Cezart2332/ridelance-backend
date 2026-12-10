@@ -100,14 +100,22 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
     /// <summary>De ce n-a putut fi rezolvat automat, în cuvintele adminului.</summary>
     private static string Reason(LedgerEntry entry, RegisterExceptionKind kind, BankTransaction? transaction, IReadOnlyList<EFacturaMessage>? invoices)
     {
-        string who = transaction?.CounterpartyName ?? entry.Counterparty ?? "contrapartidă necunoscută";
+        string? who = new[] { transaction?.CounterpartyName, entry.Counterparty }.FirstOrDefault(name => !string.IsNullOrWhiteSpace(name))?.Trim();
+        string text = (transaction?.RemittanceInfo ?? entry.Description).Trim();
+        string quoted = text.Length == 0 ? string.Empty : $" „{text}”";
         return kind switch
         {
             RegisterExceptionKind.InvoiceToChoose when invoices is { Count: > 0 } => InvoiceMatching.Question(entry, invoices),
-            RegisterExceptionKind.UnidentifiedIncome => $"Încasare de la {who}: nu e platformă, titular sau client cunoscut. Ce fel de încasare e?",
-            RegisterExceptionKind.UnclassifiedPayment => $"Furnizor necunoscut ({who}): alege categoria plății.",
-            RegisterExceptionKind.TransferToConfirm => $"Transfer propus ({who}): confirmă că e transfer, nu cheltuială.",
-            RegisterExceptionKind.MissingDocument => $"Plată fără document către {who}: nicio factură e-Factura sau bon nu se potrivește.",
+            RegisterExceptionKind.UnidentifiedIncome => who is null
+                ? $"Încasare{quoted} fără plătitor în extras. Ce fel de încasare e?"
+                : $"Încasare de la {who}: nu e platformă, titular sau client cunoscut. Ce fel de încasare e?",
+            RegisterExceptionKind.UnclassifiedPayment => who is null
+                ? $"Plată{quoted} fără beneficiar în extras: alege categoria."
+                : $"Furnizor necunoscut ({who}): alege categoria plății.",
+            RegisterExceptionKind.TransferToConfirm => $"Transfer propus{quoted}: confirmă că e transfer, nu cheltuială.",
+            RegisterExceptionKind.MissingDocument => who is null
+                ? $"Plată{quoted} fără document: nicio factură e-Factura sau bon nu se potrivește."
+                : $"Plată fără document către {who}: nicio factură e-Factura sau bon nu se potrivește.",
             RegisterExceptionKind.UnreconciledPayout => "Payout vechi rămas de reconciliat într-un rând blocat.",
             _ => string.Empty,
         };
