@@ -1,3 +1,4 @@
+using Application.Abstractions.Ai;
 using Application.Accounting.Contracts;
 using Application.Accounting.Ledger;
 using Application.Accounting.Registers;
@@ -157,5 +158,58 @@ public sealed partial class LedgerTests
         RegisterExceptionItemDto item = (await new GetRegisterExceptionsQueryHandler(_db).Handle(new GetRegisterExceptionsQuery(_pfa, 2026), CancellationToken.None))
             .Value.Groups.SelectMany(g => g.Items).ShouldHaveSingleItem();
         item.Reason.ShouldContain("MAGAZIN PIESE SRL");
+    }
+
+    /// <summary>Faza 0: automatizarea e doar pentru PFA Full; un PFAlone își ține singur evidența.</summary>
+    [Fact]
+    public async Task A_pfa_alone_gets_no_automatic_entries()
+    {
+        _db.UserSubscriptions.Add(new Domain.Payments.UserSubscription
+        {
+            Id = Guid.NewGuid(),
+            UserId = _user,
+            Plan = Domain.Payments.SubscriptionPlan.PfaAlone,
+            Status = Domain.Payments.SubscriptionStatus.Active,
+        });
+        await _db.SaveChangesAsync();
+        Invoice("F-20", "Service Auto SRL", null, 300m, new DateOnly(2026, 10, 1));
+        Transaction(-300m, "SERVICE AUTO SRL", "Plata", new DateOnly(2026, 10, 3));
+        Transaction(1850m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 10, 5));
+
+        IReadOnlyList<LedgerImportResult> results = await Import();
+
+        results.ShouldBeEmpty();
+        (await _db.LedgerEntries.AnyAsync()).ShouldBeFalse();
+        (await _db.EFacturaMessages.SingleAsync()).PaymentStatus.ShouldBe(InvoicePaymentStatus.Unpaid);
+        (await new ListLedgerImportPfasQueryHandler(_db).Handle(new ListLedgerImportPfasQuery("2026-10"), CancellationToken.None)).Value.ShouldNotContain(_pfa);
+    }
+
+    /// <summary>Reimportul extrasului, al facturilor și al Z-urilor lasă RJIP-ul și REF-ul identice.</summary>
+    [Fact]
+    public async Task Reimporting_everything_leaves_the_registers_unchanged()
+    {
+        Invoice("F-21", "Service Auto SRL", "RO11223344", 600m, new DateOnly(2026, 10, 1));
+        Transaction(-300m, "SERVICE AUTO SRL", "Rata 1", new DateOnly(2026, 10, 3));
+        Transaction(-300m, "SERVICE AUTO SRL", "Rata 2", new DateOnly(2026, 10, 10));
+        Transaction(2235.35m, "BOLT OPERATIONS OU", "Payout", new DateOnly(2026, 10, 12));
+        Transaction(-250m, "OMV PETROM SA", "Plata card", new DateOnly(2026, 10, 13));
+        _receipts.Z = new ZReportReading(Day, "125", 420m);
+        await Import();
+        (await UploadZ()).IsSuccess.ShouldBeTrue();
+
+        async Task<(RjipView Rjip, RefView Ref)> Registers() => (
+            (await new GetRjipQueryHandler(_db).Handle(new GetRjipQuery(_pfa, new DateOnly(2026, 10, 1), new DateOnly(2026, 10, 31)), CancellationToken.None)).Value,
+            (await new Application.Accounting.FiscalRegister.GetRefQueryHandler(_db).Handle(new Application.Accounting.FiscalRegister.GetRefQuery(_pfa, 2026), CancellationToken.None)).Value);
+        (RjipView rjip, RefView fiscal) = await Registers();
+
+        IReadOnlyList<LedgerImportResult> again = await Import();
+        (await UploadZ()).IsFailure.ShouldBeTrue();
+
+        again.Sum(r => r.Created + r.Updated).ShouldBe(0);
+        (RjipView rjipAfter, RefView fiscalAfter) = await Registers();
+        rjipAfter.MonthTotals.ShouldBe(rjip.MonthTotals);
+        rjipAfter.Rows.Select(r => (r.LedgerEntryId, r.CashIn, r.CashOut, r.BankIn, r.BankOut)).ShouldBe(rjip.Rows.Select(r => (r.LedgerEntryId, r.CashIn, r.CashOut, r.BankIn, r.BankOut)));
+        fiscalAfter.Rows.Select(r => r.Value).ShouldBe(fiscal.Rows.Select(r => r.Value));
+        rjip.MonthTotals.ShouldHaveSingleItem().ShouldBe(new RjipMonthTotal("2026-10", 420m, 0m, 2235.35m, 850m));
     }
 }
