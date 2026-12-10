@@ -391,6 +391,7 @@ internal sealed class AnafEFacturaService(
         message.TotalAmount = invoice.Total;
         message.VatAmount = invoice.Vat;
         message.PrepaidAmount = invoice.Prepaid;
+        message.PayeeIbans = invoice.PayeeIbans is { Count: > 0 } ibans ? string.Join(';', ibans.Take(4)) : null;
 
         EFacturaClassification classification = EFacturaRides.Classify(message.Kind, invoice, pfaCui);
         message.Origin = classification.Origin;

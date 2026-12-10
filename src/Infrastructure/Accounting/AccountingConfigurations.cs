@@ -350,6 +350,7 @@ internal sealed class EFacturaMessageConfiguration : IEntityTypeConfiguration<EF
         builder.Property(m => m.InvoiceNumber).HasMaxLength(200);
         builder.Property(m => m.SupplierName).HasMaxLength(500);
         builder.Property(m => m.SupplierCif).HasMaxLength(64);
+        builder.Property(m => m.PayeeIbans).HasMaxLength(160);
         builder.Property(m => m.CustomerName).HasMaxLength(500);
         builder.Property(m => m.CustomerCif).HasMaxLength(64);
         builder.Property(m => m.Currency).HasMaxLength(3);

@@ -97,6 +97,21 @@ public sealed class EFacturaRideInvoiceTests
         .Replace("Ana Pasager<", $"{name}<", StringComparison.Ordinal)
         .Replace(Anonymous, cif, StringComparison.Ordinal);
 
+    /// <summary>Conturile din <c>PaymentMeans</c>, fără spații: după ele se leagă plata din bancă de factură.</summary>
+    [Fact]
+    public void The_payee_ibans_are_read_from_the_payment_means()
+    {
+        string xml = OblioInvoice.Replace(
+            "<cac:TaxTotal>",
+            "<cac:PaymentMeans><cbc:PaymentMeansCode>30</cbc:PaymentMeansCode><cac:PayeeFinancialAccount><cbc:ID>ro49 aaaa 1b31 0075 9384 0000</cbc:ID></cac:PayeeFinancialAccount></cac:PaymentMeans>" +
+            "<cac:PaymentMeans><cbc:PaymentMeansCode>42</cbc:PaymentMeansCode><cac:PayeeFinancialAccount><cbc:ID>RO49AAAA1B31007593840000</cbc:ID></cac:PayeeFinancialAccount></cac:PaymentMeans>" +
+            "<cac:TaxTotal>",
+            StringComparison.Ordinal);
+
+        Read(xml).PayeeIbans.ShouldBe(["RO49AAAA1B31007593840000"]);
+        Read(OblioInvoice).PayeeIbans.ShouldBeEmpty();
+    }
+
     [Fact]
     public void The_total_is_the_invoice_total_not_what_is_left_to_pay()
     {

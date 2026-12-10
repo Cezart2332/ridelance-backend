@@ -156,6 +156,12 @@ public sealed class EFacturaMessage : Entity, IAccountingRecord
     /// <summary><c>true</c> pentru o notă de credit (<c>CreditNote</c>): PDF-ul se cere cu standardul FCN.</summary>
     public bool IsCreditNote { get; set; }
 
+    /// <summary>
+    /// Conturile furnizorului în care se plătește factura, despărțite prin „;”: după ele se leagă plata din
+    /// bancă de factură (IBAN-ul beneficiarului = IBAN-ul din factură).
+    /// </summary>
+    public string? PayeeIbans { get; set; }
+
     /// <summary>Cât era deja plătit la emitere (<c>PrepaidAmount</c>): la cursele plătite în aplicație, tot totalul.</summary>
     public decimal? PrepaidAmount { get; set; }
 

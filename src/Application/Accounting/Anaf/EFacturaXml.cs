@@ -29,6 +29,9 @@ internal sealed record EFacturaInvoice(
     public IReadOnlyList<string>? Notes { get; init; }
     public IReadOnlyList<string>? UnitCodes { get; init; }
 
+    /// <summary>Conturile în care se plătește factura (<c>PaymentMeans/PayeeFinancialAccount</c>), fără spații.</summary>
+    public IReadOnlyList<string>? PayeeIbans { get; init; }
+
     /// <summary>Rădăcina declară spațiul de nume <c>ccts</c>, ca la Fonoa.</summary>
     public bool DeclaresCcts { get; init; }
 }
@@ -123,6 +126,12 @@ internal static class EFacturaXml
             items)
         {
             SupplierIds = PartyIds(supplier),
+            PayeeIbans = [.. root.Elements(Cac + "PaymentMeans")
+                .Select(means => Value(means.Element(Cac + "PayeeFinancialAccount")?.Element(Cbc + "ID")))
+                .OfType<string>()
+                .Select(Iban)
+                .Where(iban => iban.Length >= 15)
+                .Distinct(StringComparer.Ordinal)],
             Comments = [.. document.DescendantNodes().OfType<XComment>().Select(comment => comment.Value.Trim())],
             Notes = [.. root.Elements(Cbc + "Note").Select(Value).OfType<string>()],
             UnitCodes = [.. lines
@@ -152,6 +161,9 @@ internal static class EFacturaXml
         Value(party?.Element(Cac + "PartyTaxScheme")?.Element(Cbc + "CompanyID"))
         ?? Value(party?.Element(Cac + "PartyLegalEntity")?.Element(Cbc + "CompanyID"))
         ?? Value(party?.Element(Cac + "PartyIdentification")?.Element(Cbc + "ID"));
+
+    /// <summary>IBAN-ul fără spații, cu majuscule.</summary>
+    internal static string Iban(string value) => new([.. value.Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant)]);
 
     private static string? Value(XElement? element) =>
         string.IsNullOrWhiteSpace(element?.Value) ? null : element.Value.Trim();

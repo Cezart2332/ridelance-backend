@@ -565,7 +565,7 @@ public sealed partial class LedgerTests : IDisposable
 
         (await _db.LedgerEntries.SingleAsync()).EFacturaMessageId.ShouldBeNull();
         (await _db.EFacturaMessages.AllAsync(m => m.PaymentStatus == InvoicePaymentStatus.Unpaid)).ShouldBeTrue();
-        results.SelectMany(r => r.Notes).ShouldHaveSingleItem().ShouldContain("mai multe facturi");
+        results.SelectMany(r => r.Notes).ShouldHaveSingleItem().ShouldContain("2 facturi posibile");
     }
 
     [Fact]

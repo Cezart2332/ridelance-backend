@@ -1,5 +1,3 @@
-using System.Globalization;
-using System.Text.RegularExpressions;
 using Application.Abstractions.Data;
 using Domain.Accounting;
 using Microsoft.EntityFrameworkCore;
@@ -12,13 +10,11 @@ namespace Application.Accounting.Ledger;
 /// <remarks>
 /// <para>
 /// Factura singură nu creează nimic în ledger (R03): apare în RJIP doar plata ei. Plata bancară se leagă
-/// de factură când e sigur: aceeași sumă ca restul de plată, furnizorul potrivit (nume, CUI sau
-/// numărul facturii în detaliile plății), plătită în ziua facturii sau după (R04). O plată mai mică,
-/// cu numărul facturii în detalii, e o plată parțială (R04b).
+/// de factură când e sigur, după furnizor (IBAN, CUI, nume sau numărul facturii în detalii) și suma
+/// rămasă de plată; plățile mai mici sunt tranșe (R04b). Regulile: <see cref="InvoiceMatching"/>.
 /// </para>
 /// <para>
-/// Un match ambiguu nu se aplică: mai multe facturi pentru aceeași plată sau mai multe plăți pentru
-/// aceeași factură rămân nelegate, cu o notă.
+/// Un match ambiguu nu se aplică: plata rămâne nelegată și intră în „De rezolvat” cu facturile posibile.
 /// </para>
 /// </remarks>
 internal sealed class EFacturaLedgerSource(IApplicationDbContext db) : ILedgerSource
@@ -27,15 +23,7 @@ internal sealed class EFacturaLedgerSource(IApplicationDbContext db) : ILedgerSo
 
     public async Task<LedgerImportResult> ImportAsync(LedgerImportContext context, CancellationToken cancellationToken)
     {
-        List<EFacturaMessage> invoices = await db.EFacturaMessages
-            .Where(m => m.PfaRegistrationId == context.PfaId &&
-                        m.Kind == EFacturaMessageKind.Received &&
-                        !m.IsCreditNote &&
-                        m.TotalAmount > 0 &&
-                        m.IssueDate != null &&
-                        (m.Currency == null || m.Currency == "RON") &&
-                        m.PaymentStatus != InvoicePaymentStatus.Paid)
-            .ToListAsync(cancellationToken);
+        List<EFacturaMessage> invoices = await InvoiceMatching.OpenInvoicesAsync(db, context.PfaId, cancellationToken);
         if (invoices.Count == 0)
         {
             return new LedgerImportResult(LedgerSource.EFactura, 0, 0, []);
@@ -85,110 +73,24 @@ internal sealed class EFacturaLedgerSource(IApplicationDbContext db) : ILedgerSo
             return new LedgerImportResult(LedgerSource.EFactura, 0, uploadedLinked, uploadNotes);
         }
         DateOnly earliest = invoices.Min(i => i.IssueDate!.Value);
-        List<LedgerEntry> payments = await db.LedgerEntries
-            .Where(e => e.PfaRegistrationId == context.PfaId &&
-                        e.Source == LedgerSource.Bank &&
-                        e.TransactionType == LedgerTransactionType.Expense &&
-                        e.BankTransactionId != null &&
-                        e.EFacturaMessageId == null &&
-                        e.SourceDocumentId == null &&
-                        e.ReconciliationStatus == ReconciliationStatus.Unmatched &&
-                        e.Status != LedgerEntryStatus.Locked &&
-                        !e.ClosedPeriodFlag &&
-                        e.Date >= earliest)
+        List<LedgerEntry> payments = await InvoiceMatching.OpenPayments(db.LedgerEntries, context.PfaId)
+            .Where(e => e.Date >= earliest)
             .ToListAsync(cancellationToken);
+        payments.RemoveAll(p => context.ClosedPeriods.Contains(p.AccountingPeriod));
+        Dictionary<Guid, string> ibans = await InvoiceMatching.PayeeIbansAsync(db, payments, cancellationToken);
 
         // Candidații în ambele sensuri: o legătură se aplică doar când e singura posibilă.
-        var candidates = new List<(EFacturaMessage Invoice, LedgerEntry Payment, bool Partial)>();
-        foreach (EFacturaMessage invoice in invoices)
-        {
-            decimal due = invoice.TotalAmount!.Value - invoice.PaidAmount;
-            foreach (LedgerEntry payment in payments.Where(p => p.Date >= invoice.IssueDate!.Value))
-            {
-                decimal paid = Math.Abs(payment.Amount);
-                bool numberInDetails = MentionsNumber(payment, invoice.InvoiceNumber);
-                if (paid == due && (SameSupplier(payment, invoice) || numberInDetails))
-                {
-                    candidates.Add((invoice, payment, false));
-                }
-                else if (paid < due && numberInDetails)
-                {
-                    candidates.Add((invoice, payment, true));
-                }
-            }
-        }
-
+        InvoiceMatches matches = InvoiceMatching.Resolve(InvoiceMatching.Candidates(invoices, payments, ibans));
         int updated = uploadedLinked;
-        var notes = new List<string>(uploadNotes);
-        foreach ((EFacturaMessage Invoice, LedgerEntry Payment, bool Partial) candidate in candidates)
+        foreach (InvoiceCandidate link in matches.Links)
         {
-            bool unique = candidates.Count(c => c.Payment == candidate.Payment) == 1 &&
-                          candidates.Count(c => c.Invoice == candidate.Invoice) == 1;
-            if (!unique)
-            {
-                notes.Add($"Plata de {AccountingJson.Amount(Math.Abs(candidate.Payment.Amount))} lei din {Format(candidate.Payment.Date)} se potrivește cu mai multe facturi sau plăți; se asociază manual.");
-                continue;
-            }
-
-            Link(candidate.Invoice, candidate.Payment, candidate.Partial);
-            DeductibilityService.Resolve(candidate.Payment, context.Rules);
+            InvoiceMatching.Link(link.Invoice, link.Payment, link.Partial);
+            DeductibilityService.Resolve(link.Payment, context.Rules);
             updated++;
         }
 
+        var notes = new List<string>(uploadNotes);
+        notes.AddRange(matches.Ambiguous.Select(pair => InvoiceMatching.Question(payments.Single(p => p.Id == pair.Key), pair.Value)));
         return new LedgerImportResult(LedgerSource.EFactura, 0, updated, [.. notes.Distinct()]);
     }
-
-    /// <summary>R04 / R04b: plata devine „plata facturii”, factura își actualizează suma plătită.</summary>
-    private static void Link(EFacturaMessage invoice, LedgerEntry payment, bool partial)
-    {
-        string supplier = invoice.SupplierName ?? "furnizor";
-        payment.EFacturaMessageId = invoice.Id;
-        payment.DocumentDate = invoice.IssueDate;
-        payment.Counterparty ??= LedgerSupport.Cut(supplier, LedgerSupport.CounterpartyLength);
-        payment.Description = LedgerSupport.Cut(
-            $"{(partial ? "Plata parțială a facturii" : "Plata facturii")} {invoice.InvoiceNumber} {supplier}".Trim(),
-            LedgerSupport.DescriptionLength);
-        payment.ReconciliationStatus = partial ? ReconciliationStatus.Partial : ReconciliationStatus.Matched;
-
-        invoice.PaidAmount = LedgerInvariants.Round(invoice.PaidAmount + Math.Abs(payment.Amount));
-        invoice.PaymentStatus = invoice.PaidAmount >= invoice.TotalAmount ? InvoicePaymentStatus.Paid : InvoicePaymentStatus.PartiallyPaid;
-    }
-
-    /// <summary>Furnizorul facturii e contrapartida plății: CUI-ul în detalii sau numele normalizat.</summary>
-    private static bool SameSupplier(LedgerEntry payment, EFacturaMessage invoice)
-    {
-        string cui = new([.. (invoice.SupplierCif ?? string.Empty).Where(char.IsDigit)]);
-        if (cui.Length >= 2 && (payment.Description + " " + payment.Counterparty).Contains(cui, StringComparison.Ordinal))
-        {
-            return true;
-        }
-
-        string supplier = CounterpartyRules.NormalizeMerchant(invoice.SupplierName);
-        string counterparty = CounterpartyRules.NormalizeMerchant(payment.Counterparty);
-        return supplier.Length >= 3 && counterparty.Length >= 3 &&
-               (supplier.Contains(counterparty, StringComparison.Ordinal) || counterparty.Contains(supplier, StringComparison.Ordinal));
-    }
-
-    /// <summary>
-    /// Numărul facturii apare în detaliile plății („OP fact.1234”) ca număr întreg: „123” nu se
-    /// găsește în „4123”. Un număr cu serie și spațiu („ABC 1234”) se caută și ca atare.
-    /// </summary>
-    private static bool MentionsNumber(LedgerEntry payment, string? number)
-    {
-        string needle = number?.Trim() ?? string.Empty;
-        string compact = Regex.Replace(needle.ToUpperInvariant(), "[^A-Z0-9]", string.Empty, RegexOptions.None, PatternTimeout);
-        if (compact.Length < 3)
-        {
-            return false;
-        }
-
-        string details = payment.Description.ToUpperInvariant();
-        string[] words = Regex.Split(details, "[^A-Z0-9]+", RegexOptions.None, PatternTimeout);
-        return words.Contains(compact, StringComparer.Ordinal) ||
-               needle.Any(ch => !char.IsLetterOrDigit(ch)) && details.Contains(needle.ToUpperInvariant(), StringComparison.Ordinal);
-    }
-
-    private static readonly TimeSpan PatternTimeout = TimeSpan.FromMilliseconds(200);
-
-    private static string Format(DateOnly date) => date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture);
 }
