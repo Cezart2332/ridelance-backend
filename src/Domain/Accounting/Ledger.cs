@@ -176,6 +176,16 @@ public sealed class ExpenseDocument : Entity, IAccountingRecord
 
     /// <summary>Tranzacția confirmată de utilizator ca potrivire.</summary>
     public Guid? LedgerEntryId { get; set; }
+
+    /// <summary>Ce scrie pe bon despre plată: <c>CARD</c> sau <c>NUMERAR</c>; null dacă nu scrie.</summary>
+    public string? PaymentOnReceipt { get; set; }
+
+    /// <summary>SHA-256 al fișierului: același fișier încărcat a doua oară e același document.</summary>
+    public string? ContentSha256 { get; set; }
+
+    /// <summary>JSON: ce n-a trecut validările după citire (CUI, total, dată), în cuvintele adminului.</summary>
+    public string IssuesJson { get; set; } = "[]";
+
     public Guid UploadedByUserId { get; set; }
     public DateTime UploadedAtUtc { get; set; } = DateTime.UtcNow;
 }

@@ -36,6 +36,9 @@ internal sealed class DocumentPaymentSource(IApplicationDbContext db) : ILedgerS
 /// <summary>Câte documente s-au legat de plata din bancă și câte erau dubluri.</summary>
 public sealed record DocumentPaymentResult(int Linked, int Duplicates);
 
+/// <summary>O plată din bancă pe care documentul o poate justifica, cu scorul (mai mic = mai sigur) și explicația.</summary>
+internal sealed record DocumentPaymentCandidate(LedgerEntry Document, LedgerEntry Payment, int Score, string Why);
+
 /// <summary>
 /// Regulile legăturii document ↔ plată (plan registre ca la carte, §3.2 și §3.4):
 /// <list type="number">
@@ -43,14 +46,19 @@ public sealed record DocumentPaymentResult(int Linked, int Duplicates);
 /// număr când există) justifică o singură plată: dublura se anulează, nu rămâne o a doua ieșire de bani.</item>
 /// <item>Un document trecut „numerar” sau „card / cont neconectat” se leagă de plata din bancă cu exact
 /// aceeași sumă, în ± N zile, la același comerciant (sau, fără nume în extras, în aceeași zi ori a doua zi).
-/// Doar perechile unice în ambele sensuri; la egalitate nu se ghicește. Plata din bancă rămâne
-/// înregistrarea, documentul devine justificativul ei, iar plata „numerar” inventată se anulează.</item>
+/// Ca la tieout: fiecare pereche are un scor (zilele dintre bon și plată, cât de sigur e comerciantul, ce
+/// scrie pe bon), iar perechea se leagă doar când e cea mai bună pentru ambele părți. La egalitate nu se
+/// ghicește: plata ajunge în „De rezolvat”, cu bonurile dintre care se alege. Pe un bon pe care scrie
+/// NUMERAR nu se leagă nicio plată din bancă. Plata din bancă rămâne înregistrarea, documentul devine
+/// justificativul ei, iar plata „numerar” inventată se anulează.</item>
 /// </list>
 /// Lunile închise și înregistrările blocate nu se ating. Nimic nu se șterge: anulările rămân ca urmă, cu
 /// suma 0, iar jurnalul de audit păstrează valorile de dinainte.
 /// </summary>
 public static class DocumentPayments
 {
+    private static readonly CultureInfo Ro = CultureInfo.GetCultureInfo("ro-RO");
+
     public static async Task<DocumentPaymentResult> LinkAsync(
         IApplicationDbContext db,
         Guid pfaId,
@@ -65,26 +73,11 @@ public static class DocumentPayments
         ArgumentNullException.ThrowIfNull(rules);
 
         List<string> closed = [.. closedPeriods];
-        List<LedgerEntry> documented = await db.LedgerEntries
-            .Where(e => e.PfaRegistrationId == pfaId &&
-                        e.Source == LedgerSource.Upload &&
-                        e.BankTransactionId == null &&
-                        (e.PaymentMethod == PaymentMethod.Manual || e.PaymentMethod == PaymentMethod.Cash) &&
-                        e.Amount < 0 &&
-                        e.SourceDocumentId != null &&
-                        e.Status != LedgerEntryStatus.Locked &&
-                        !e.ClosedPeriodFlag &&
-                        e.StornoOfEntryId == null &&
-                        e.CorrectsEntryId == null &&
-                        !closed.Contains(e.AccountingPeriod))
-            .ToListAsync(cancellationToken);
+        List<LedgerEntry> documented = await DocumentedAsync(db, pfaId, closed, tracking: true, cancellationToken);
         if (documented.Count == 0)
         {
             return new DocumentPaymentResult(0, 0);
         }
-
-        HashSet<Guid> referenced = await ReferencedAsync(db, [.. documented.Select(e => e.Id)], cancellationToken);
-        documented.RemoveAll(e => referenced.Contains(e.Id));
 
         List<ExpenseDocument> documents = await db.ExpenseDocuments
             .Where(d => d.PfaRegistrationId == pfaId && d.LedgerEntryId != null)
@@ -99,8 +92,117 @@ public static class DocumentPayments
             .ToListAsync(cancellationToken);
 
         int duplicates = VoidDuplicates(db, pfaId, documented, justified, documents, userId);
-        int linked = await LinkToBankAsync(db, pfaId, closed, rules, matchDays, documented, documents, userId, cancellationToken);
-        return new DocumentPaymentResult(linked, duplicates);
+        if (documented.Count == 0)
+        {
+            return new DocumentPaymentResult(0, duplicates);
+        }
+
+        List<LedgerEntry> payments = await PaymentsAsync(db, pfaId, closed, documented, matchDays, tracking: true, cancellationToken);
+        (List<DocumentPaymentCandidate> links, _) = Resolve(Candidates(documented, payments, documents, matchDays));
+        foreach (DocumentPaymentCandidate link in links)
+        {
+            Merge(db, pfaId, rules, link, documents, null, userId);
+        }
+
+        return new DocumentPaymentResult(links.Count, duplicates);
+    }
+
+    /// <summary>Plățile din bancă cu mai multe bonuri la fel de potrivite: adminul alege (excepția „Bon de ales”).</summary>
+    internal static async Task<IReadOnlyDictionary<Guid, IReadOnlyList<DocumentPaymentCandidate>>> ChoicesAsync(
+        IApplicationDbContext db, Guid pfaId, int matchDays, CancellationToken cancellationToken)
+    {
+        List<string> closed = [.. await LedgerSupport.ClosedPeriodsAsync(db, pfaId, cancellationToken)];
+        List<LedgerEntry> documented = await DocumentedAsync(db, pfaId, closed, tracking: false, cancellationToken);
+        if (documented.Count == 0)
+        {
+            return new Dictionary<Guid, IReadOnlyList<DocumentPaymentCandidate>>();
+        }
+
+        List<ExpenseDocument> documents = await db.ExpenseDocuments.AsNoTracking()
+            .Where(d => d.PfaRegistrationId == pfaId && d.LedgerEntryId != null)
+            .ToListAsync(cancellationToken);
+        List<LedgerEntry> payments = await PaymentsAsync(db, pfaId, closed, documented, matchDays, tracking: false, cancellationToken);
+        return Resolve(Candidates(documented, payments, documents, matchDays)).Ties;
+    }
+
+    /// <summary>
+    /// Răspunsul la „Bon de ales”: documentul ales devine justificativul plății. Doar o pereche care trece
+    /// aceleași reguli ca potrivirea automată.
+    /// </summary>
+    internal static async Task<bool> LinkChosenAsync(
+        IApplicationDbContext db, Guid pfaId, Guid paymentId, Guid documentEntryId, LedgerRules rules, int matchDays, Guid? userId, CancellationToken cancellationToken)
+    {
+        List<string> closed = [.. await LedgerSupport.ClosedPeriodsAsync(db, pfaId, cancellationToken)];
+        List<LedgerEntry> documented = [.. (await DocumentedAsync(db, pfaId, closed, tracking: true, cancellationToken)).Where(e => e.Id == documentEntryId)];
+        if (documented.Count == 0)
+        {
+            return false;
+        }
+
+        List<ExpenseDocument> documents = await db.ExpenseDocuments
+            .Where(d => d.PfaRegistrationId == pfaId && d.LedgerEntryId == documentEntryId)
+            .ToListAsync(cancellationToken);
+        List<LedgerEntry> payments = [.. (await PaymentsAsync(db, pfaId, closed, documented, matchDays, tracking: true, cancellationToken)).Where(e => e.Id == paymentId)];
+        DocumentPaymentCandidate? chosen = Candidates(documented, payments, documents, matchDays).SingleOrDefault();
+        if (chosen is null)
+        {
+            return false;
+        }
+
+        Merge(db, pfaId, rules, chosen, documents, "Bonul ales de admin.", userId);
+        return true;
+    }
+
+    /// <summary>Plățile „numerar” sau „card neconectat” cu document, din lunile deschise, de care nu depinde altceva.</summary>
+    private static async Task<List<LedgerEntry>> DocumentedAsync(
+        IApplicationDbContext db, Guid pfaId, List<string> closed, bool tracking, CancellationToken cancellationToken)
+    {
+        IQueryable<LedgerEntry> entries = tracking ? db.LedgerEntries : db.LedgerEntries.AsNoTracking();
+        List<LedgerEntry> documented = await entries
+            .Where(e => e.PfaRegistrationId == pfaId &&
+                        e.Source == LedgerSource.Upload &&
+                        e.BankTransactionId == null &&
+                        (e.PaymentMethod == PaymentMethod.Manual || e.PaymentMethod == PaymentMethod.Cash) &&
+                        e.Amount < 0 &&
+                        e.SourceDocumentId != null &&
+                        e.Status != LedgerEntryStatus.Locked &&
+                        !e.ClosedPeriodFlag &&
+                        e.StornoOfEntryId == null &&
+                        e.CorrectsEntryId == null &&
+                        !closed.Contains(e.AccountingPeriod))
+            .ToListAsync(cancellationToken);
+        if (documented.Count > 0)
+        {
+            HashSet<Guid> referenced = await ReferencedAsync(db, [.. documented.Select(e => e.Id)], cancellationToken);
+            documented.RemoveAll(e => referenced.Contains(e.Id));
+        }
+
+        return documented;
+    }
+
+    /// <summary>Plățile din bancă încă fără document, cu sumele documentelor, în jurul datelor lor.</summary>
+    private static Task<List<LedgerEntry>> PaymentsAsync(
+        IApplicationDbContext db, Guid pfaId, List<string> closed, List<LedgerEntry> documented, int matchDays, bool tracking, CancellationToken cancellationToken)
+    {
+        DateOnly from = documented.Min(DocumentDateOf).AddDays(-1);
+        DateOnly to = documented.Max(DocumentDateOf).AddDays(matchDays);
+        List<decimal> amounts = [.. documented.Select(e => e.Amount).Distinct()];
+        IQueryable<LedgerEntry> entries = tracking ? db.LedgerEntries : db.LedgerEntries.AsNoTracking();
+        return entries
+            .Where(e => e.PfaRegistrationId == pfaId &&
+                        e.Source == LedgerSource.Bank &&
+                        e.BankTransactionId != null &&
+                        e.TransactionType == LedgerTransactionType.Expense &&
+                        e.SourceDocumentId == null &&
+                        e.EFacturaMessageId == null &&
+                        e.SettlementGroupId == null &&
+                        e.Status != LedgerEntryStatus.Locked &&
+                        !e.ClosedPeriodFlag &&
+                        e.StornoOfEntryId == null &&
+                        !closed.Contains(e.AccountingPeriod) &&
+                        e.Date >= from && e.Date <= to &&
+                        amounts.Contains(e.Amount))
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>Documentele aceluiași bon: rămâne primul, ceilalți îl indică pe el.</summary>
@@ -131,7 +233,9 @@ public static class DocumentPayments
                 LedgerSupport.Void(entry, $"dublura documentului {original.DocumentLabel}; plata e o singură dată în registru.");
                 entry.SourceDocumentId = null;
                 AccountingAudit.Record(db, pfaId, nameof(LedgerEntry), entry.Id, "DUPLICATE_DOCUMENT", before,
-                    new { duplicateOf = original.Id }, "Același document încărcat de două ori.", userId);
+                    new { duplicateOf = original.Id },
+                    $"Același document ({original.DocumentLabel}, {Lei(entry.Amount)}, {DocumentDateOf(entry).ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)}) încărcat de două ori.",
+                    userId);
                 documented.Remove(entry);
                 voided++;
             }
@@ -140,103 +244,140 @@ public static class DocumentPayments
         return voided;
     }
 
-    /// <summary>Același document: același comerciant și, când ambele au număr, același număr.</summary>
+    /// <summary>Același document: același furnizor (CUI, altfel numele) și, când ambele au număr, același număr.</summary>
     private static bool SameDocument(LedgerEntry first, LedgerEntry second, List<ExpenseDocument> documents)
     {
-        if (!CounterpartyRules.SimilarMerchant(first.Counterparty, second.Counterparty))
+        ExpenseDocument? a = documents.FirstOrDefault(d => d.LedgerEntryId == first.Id);
+        ExpenseDocument? b = documents.FirstOrDefault(d => d.LedgerEntryId == second.Id);
+        bool sameSupplier = a?.MerchantCui is { Length: > 0 } cuiA && b?.MerchantCui is { Length: > 0 } cuiB
+            ? cuiA == cuiB
+            : CounterpartyRules.SimilarMerchant(first.Counterparty, second.Counterparty);
+        if (!sameSupplier)
         {
             return false;
         }
 
-        string? a = documents.FirstOrDefault(d => d.LedgerEntryId == first.Id)?.Number?.Trim();
-        string? b = documents.FirstOrDefault(d => d.LedgerEntryId == second.Id)?.Number?.Trim();
-        return string.IsNullOrEmpty(a) || string.IsNullOrEmpty(b) || string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        string? numberA = a?.Number?.Trim();
+        string? numberB = b?.Number?.Trim();
+        return string.IsNullOrEmpty(numberA) || string.IsNullOrEmpty(numberB) || string.Equals(numberA, numberB, StringComparison.OrdinalIgnoreCase);
     }
 
-    private static async Task<int> LinkToBankAsync(
-        IApplicationDbContext db,
-        Guid pfaId,
-        List<string> closed,
-        LedgerRules rules,
-        int matchDays,
-        List<LedgerEntry> documented,
-        List<ExpenseDocument> documents,
-        Guid? userId,
-        CancellationToken cancellationToken)
+    /// <summary>Toate perechile posibile document ↔ plată, cu scor și explicație.</summary>
+    internal static List<DocumentPaymentCandidate> Candidates(
+        IEnumerable<LedgerEntry> documented, IEnumerable<LedgerEntry> payments, IReadOnlyCollection<ExpenseDocument> documents, int matchDays)
     {
-        if (documented.Count == 0)
+        List<LedgerEntry> open = [.. payments];
+        var candidates = new List<DocumentPaymentCandidate>();
+        foreach (LedgerEntry document in documented)
         {
-            return 0;
-        }
-
-        DateOnly from = documented.Min(DocumentDateOf).AddDays(-1);
-        DateOnly to = documented.Max(DocumentDateOf).AddDays(matchDays);
-        List<decimal> amounts = [.. documented.Select(e => e.Amount).Distinct()];
-        List<LedgerEntry> payments = await db.LedgerEntries
-            .Where(e => e.PfaRegistrationId == pfaId &&
-                        e.Source == LedgerSource.Bank &&
-                        e.BankTransactionId != null &&
-                        e.TransactionType == LedgerTransactionType.Expense &&
-                        e.SourceDocumentId == null &&
-                        e.EFacturaMessageId == null &&
-                        e.SettlementGroupId == null &&
-                        e.Status != LedgerEntryStatus.Locked &&
-                        !e.ClosedPeriodFlag &&
-                        e.StornoOfEntryId == null &&
-                        !closed.Contains(e.AccountingPeriod) &&
-                        e.Date >= from && e.Date <= to &&
-                        amounts.Contains(e.Amount))
-            .ToListAsync(cancellationToken);
-
-        List<(LedgerEntry Document, LedgerEntry Payment)> pairs = [.. documented
-            .SelectMany(document => payments.Where(payment => Fits(document, payment, matchDays)).Select(payment => (document, payment)))];
-
-        int linked = 0;
-        bool progress = true;
-        while (progress)
-        {
-            progress = false;
-            foreach ((LedgerEntry document, LedgerEntry payment) in pairs.ToList())
+            string? onReceipt = documents.FirstOrDefault(d => d.LedgerEntryId == document.Id)?.PaymentOnReceipt;
+            foreach (LedgerEntry payment in open)
             {
-                // Doar perechea unică în ambele sensuri; la egalitate rămâne întrebare, nu potrivire.
-                if (pairs.Count(p => p.Document == document) != 1 || pairs.Count(p => p.Payment == payment) != 1)
+                if (Score(document, payment, onReceipt, matchDays) is { } scored)
                 {
-                    continue;
+                    candidates.Add(new DocumentPaymentCandidate(document, payment, scored.Score, scored.Why));
                 }
-
-                Merge(db, pfaId, rules, document, payment, documents, userId);
-                pairs.RemoveAll(p => p.Document == document || p.Payment == payment);
-                linked++;
-                progress = true;
             }
         }
 
-        return linked;
+        return candidates;
     }
 
-    /// <summary>Aceeași sumă, plata în ± N zile de la document, același comerciant.</summary>
-    private static bool Fits(LedgerEntry document, LedgerEntry payment, int matchDays)
+    /// <summary>
+    /// Scorul unei perechi (mai mic = mai sigur): 10 pe zi între bon și plată; comerciantul din detalii
+    /// adaugă 5, extrasul fără nume 20; „CARD” pe bon scade 3. Pe bonul cu „NUMERAR” nu se leagă nimic.
+    /// </summary>
+    private static (int Score, string Why)? Score(LedgerEntry document, LedgerEntry payment, string? onReceipt, int matchDays)
     {
-        if (payment.Amount != document.Amount)
+        if (payment.Amount != document.Amount || onReceipt == "NUMERAR")
         {
-            return false;
+            return null;
         }
 
         int days = payment.Date.DayNumber - DocumentDateOf(document).DayNumber;
         if (days < -1 || days > matchDays)
         {
-            return false;
+            return null;
         }
 
-        return CounterpartyRules.SimilarMerchant(document.Counterparty, payment.Counterparty) ||
-               CounterpartyRules.SimilarMerchant(document.Counterparty, payment.Description) ||
-               string.IsNullOrWhiteSpace(payment.Counterparty) && days is >= 0 and <= 1;
+        int merchantScore;
+        string merchant;
+        if (CounterpartyRules.SimilarMerchant(document.Counterparty, payment.Counterparty))
+        {
+            (merchantScore, merchant) = (0, $"{payment.Counterparty!.Trim()} în extras");
+        }
+        else if (CounterpartyRules.SimilarMerchant(document.Counterparty, payment.Description))
+        {
+            (merchantScore, merchant) = (5, $"{document.Counterparty!.Trim()} în detaliile plății");
+        }
+        else if (string.IsNullOrWhiteSpace(payment.Counterparty) && days is >= 0 and <= 1)
+        {
+            (merchantScore, merchant) = (20, "extrasul n-are numele comerciantului");
+        }
+        else
+        {
+            return null;
+        }
+
+        string when = days switch
+        {
+            0 => "aceeași zi",
+            1 => "plata a doua zi după bon",
+            -1 => "plata cu o zi înaintea bonului",
+            _ => $"plata la {days} zile după bon",
+        };
+        bool card = onReceipt == "CARD";
+        string why = $"Aceeași sumă ({Lei(payment.Amount)}), {when}, {merchant}{(card ? ", pe bon scrie CARD" : string.Empty)}.";
+        return (Math.Abs(days) * 10 + merchantScore - (card ? 3 : 0), why);
+    }
+
+    /// <summary>
+    /// Potrivirea „cea mai bună pentru ambele” (tieout): perechea se leagă când are, singură, cel mai mic scor
+    /// și pentru document, și pentru plată. Ce rămâne sunt egalități: întrebări, pe plată.
+    /// </summary>
+    internal static (List<DocumentPaymentCandidate> Links, IReadOnlyDictionary<Guid, IReadOnlyList<DocumentPaymentCandidate>> Ties) Resolve(
+        IReadOnlyList<DocumentPaymentCandidate> candidates)
+    {
+        var links = new List<DocumentPaymentCandidate>();
+        List<DocumentPaymentCandidate> open = [.. candidates];
+        bool progress = true;
+        while (progress)
+        {
+            progress = false;
+            foreach (DocumentPaymentCandidate candidate in open.OrderBy(c => c.Score).ToList())
+            {
+                if (!open.Contains(candidate) ||
+                    !UniqueBest(open.Where(c => c.Document == candidate.Document), candidate) ||
+                    !UniqueBest(open.Where(c => c.Payment == candidate.Payment), candidate))
+                {
+                    continue;
+                }
+
+                links.Add(candidate);
+                open.RemoveAll(c => c.Document == candidate.Document || c.Payment == candidate.Payment);
+                progress = true;
+            }
+        }
+
+        var ties = open
+            .GroupBy(c => c.Payment.Id)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<DocumentPaymentCandidate>)[.. g.OrderBy(c => c.Score).ThenBy(c => DocumentDateOf(c.Document))]);
+        return (links, ties);
+    }
+
+    private static bool UniqueBest(IEnumerable<DocumentPaymentCandidate> rivals, DocumentPaymentCandidate candidate)
+    {
+        List<DocumentPaymentCandidate> all = [.. rivals];
+        int best = all.Min(c => c.Score);
+        return candidate.Score == best && all.Count(c => c.Score == best) == 1;
     }
 
     /// <summary>Plata din bancă primește documentul; plata „numerar / card neconectat” se anulează.</summary>
     private static void Merge(
-        IApplicationDbContext db, Guid pfaId, LedgerRules rules, LedgerEntry document, LedgerEntry payment, List<ExpenseDocument> documents, Guid? userId)
+        IApplicationDbContext db, Guid pfaId, LedgerRules rules, DocumentPaymentCandidate link, List<ExpenseDocument> documents, string? chosenBy, Guid? userId)
     {
+        LedgerEntry document = link.Document;
+        LedgerEntry payment = link.Payment;
         var before = new { document = Snapshot(document), payment = Snapshot(payment) };
         DateOnly documentDate = DocumentDateOf(document);
         payment.SourceDocumentId = document.SourceDocumentId;
@@ -260,10 +401,13 @@ public static class DocumentPayments
         LedgerSupport.Void(document, $"{label} e plătit din bancă pe {payment.Date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)}; documentul justifică acea plată.");
         document.SourceDocumentId = null;
         AccountingAudit.Record(db, pfaId, nameof(LedgerEntry), payment.Id, "LINK_DOCUMENT_PAYMENT", before,
-            new { paymentId = payment.Id, voidedId = document.Id }, "Documentul are plata în extras: aceeași sumă, aceeași perioadă, același comerciant.", userId);
+            new { paymentId = payment.Id, voidedId = document.Id, score = link.Score },
+            chosenBy is null ? link.Why : $"{chosenBy} {link.Why}", userId);
     }
 
-    private static DateOnly DocumentDateOf(LedgerEntry entry) => entry.DocumentDate ?? entry.Date;
+    internal static DateOnly DocumentDateOf(LedgerEntry entry) => entry.DocumentDate ?? entry.Date;
+
+    private static string Lei(decimal value) => Math.Abs(value).ToString("#,##0.00", Ro) + " lei";
 
     private static object Snapshot(LedgerEntry entry) => new
     {

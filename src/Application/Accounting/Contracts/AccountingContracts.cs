@@ -466,7 +466,9 @@ public sealed record ExpenseDocumentExtracted(
     IReadOnlyList<string> Items,
     string? Number = null,
     string? BeneficiaryCui = null,
-    IReadOnlyList<ExpenseLineDto>? Lines = null);
+    IReadOnlyList<ExpenseLineDto>? Lines = null,
+    IReadOnlyList<string>? Issues = null,
+    string? PaymentOnReceipt = null);
 
 /// <summary>O linie de pe bon; <c>Personal</c> = nu ține de activitate (R30).</summary>
 public sealed record ExpenseLineDto(string Name, decimal? Amount, bool Personal);

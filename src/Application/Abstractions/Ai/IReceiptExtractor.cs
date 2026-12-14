@@ -14,7 +14,8 @@ public sealed record ExpenseReceiptReading(
     IReadOnlyList<string> Items,
     IReadOnlyList<ReceiptLine>? Lines = null,
     string? BeneficiaryCui = null,
-    string? Number = null);
+    string? Number = null,
+    string? PaymentOnReceipt = null);
 
 /// <summary>O linie de pe bon, cu suma ei (R30: împărțirea business / personal).</summary>
 public sealed record ReceiptLine(string Name, decimal? Amount);

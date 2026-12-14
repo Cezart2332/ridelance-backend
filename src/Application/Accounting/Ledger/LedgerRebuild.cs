@@ -19,7 +19,7 @@ public sealed record RebuildLedgerCommand(Guid PfaId) : ICommand<LedgerRebuildRe
     /// Versiunea regulilor. O refacere rulează o singură dată pe versiune și PFA; o versiune nouă (reguli
     /// noi) le reface din nou la următorul deploy.
     /// </summary>
-    public const string Version = "registre-ca-la-carte-v1";
+    public const string Version = "registre-ca-la-carte-v2";
 }
 
 /// <param name="Skipped">PFA-ul nu are registre ținute de noi (PFAlone) sau a fost deja refăcut cu această versiune.</param>
@@ -145,9 +145,10 @@ internal sealed class RebuildLedgerCommandHandler(
             }
 
             DeductibilityService.Resolve(fresh, context.Rules);
-            var before = new { entry.TransactionType, entry.Category, entry.ProposedClassification, entry.Status, entry.ReconciliationStatus, entry.Description };
+            var before = new { entry.TransactionType, entry.Category, entry.ProposedClassification, entry.Status, entry.ReconciliationStatus, entry.Description, entry.Counterparty };
             if (entry.TransactionType == fresh.TransactionType && entry.Category == fresh.Category && entry.ProposedClassification == fresh.ProposedClassification &&
-                entry.Status == fresh.Status && entry.ReconciliationStatus == fresh.ReconciliationStatus && entry.Description == fresh.Description)
+                entry.Status == fresh.Status && entry.ReconciliationStatus == fresh.ReconciliationStatus && entry.Description == fresh.Description &&
+                entry.Counterparty == fresh.Counterparty)
             {
                 continue;
             }
@@ -158,9 +159,10 @@ internal sealed class RebuildLedgerCommandHandler(
             entry.Status = fresh.Status;
             entry.ReconciliationStatus = fresh.ReconciliationStatus;
             entry.Description = fresh.Description;
+            entry.Counterparty = fresh.Counterparty;
             DeductibilityService.Resolve(entry, context.Rules);
             AccountingAudit.Record(db, context.PfaId, nameof(LedgerEntry), entry.Id, "REBUILD_RECLASSIFY", before,
-                new { entry.TransactionType, entry.Category, entry.ProposedClassification, entry.Status, entry.ReconciliationStatus, entry.Description }, Version, null);
+                new { entry.TransactionType, entry.Category, entry.ProposedClassification, entry.Status, entry.ReconciliationStatus, entry.Description, entry.Counterparty }, Version, null);
             changed++;
         }
 

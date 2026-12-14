@@ -26,7 +26,8 @@ internal sealed class OpenRouterReceiptExtractor(
         "total: totalul de plată, număr cu punct zecimal; items: denumirile produselor sau serviciilor, cum apar; " +
         "lines: fiecare produs sau serviciu cu valoarea lui pe bon (name, amount, număr cu punct zecimal); " +
         "buyer_cui: codul fiscal al cumpărătorului („CIF client”, „CUI cumpărător”), doar cifrele, dacă apare; " +
-        "number: numărul bonului sau al facturii. " +
+        "number: numărul bonului sau al facturii; " +
+        "payment: cum scrie pe document că s-a plătit — CARD (card, POS, plată electronică) sau NUMERAR (numerar, cash); null dacă nu scrie. " +
         "Dacă o valoare nu se citește cu certitudine, întoarce null — nu ghici.";
 
     internal const string ZReportPrompt =
@@ -57,6 +58,7 @@ internal sealed class OpenRouterReceiptExtractor(
             },
             ["buyer_cui"] = nullableString,
             ["number"] = nullableString,
+            ["payment"] = new { type = new[] { "string", "null" }, @enum = new object?[] { "CARD", "NUMERAR", null } },
         };
 
         Result<JsonElement> read = await ReadAsync(request, "expense_document", ExpensePrompt, properties, cancellationToken);
@@ -81,7 +83,8 @@ internal sealed class OpenRouterReceiptExtractor(
                     .Select(line => new ReceiptLine(Text(line, "name")!, Number(line, "amount")))]
                 : [],
             Text(root, "buyer_cui") is { } buyer ? new string([.. buyer.Where(char.IsAsciiDigit)]) : null,
-            Text(root, "number"));
+            Text(root, "number"),
+            Text(root, "payment")?.ToUpperInvariant() is "CARD" or "NUMERAR" ? Text(root, "payment")!.ToUpperInvariant() : null);
     }
 
     public async Task<Result<ZReportReading>> ReadZReportAsync(ReceiptExtractionRequest request, CancellationToken cancellationToken)

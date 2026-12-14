@@ -37,6 +37,12 @@ internal static class LedgerUploadErrors
         "Accounting.CashNotActive",
         "Rapoartele Z se pot încărca doar cu casa de marcat activă la data raportului.");
 
+    public static Error ExpenseDuplicate(ExpenseDocument existing) => Error.Conflict(
+        "Accounting.ExpenseDocumentDuplicate",
+        existing.Date is { } date
+            ? $"Documentul {existing.Number ?? existing.Merchant ?? string.Empty} din {date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)} e deja în registru.".Replace("  ", " ", StringComparison.Ordinal)
+            : "Documentul e deja în registru.");
+
     public static Error ZDuplicate(string number) => Error.Conflict("Accounting.ZReportDuplicate", $"Raportul Z nr. {number} e deja înregistrat.");
 
     public static async Task<Result> CheckAsync(IApplicationDbContext db, Guid pfaId, LedgerUpload file, AccountingOptions options, CancellationToken cancellationToken)
@@ -88,16 +94,51 @@ internal sealed class UploadExpenseDocumentCommandHandler(
             return Result.Failure<ExpenseDocumentUploadResult>(allowed.Error);
         }
 
-        Document document = await files.StoreAsync(
-            command.PfaId, command.File.Content, command.File.FileName, command.File.ContentType, cancellationToken, DocumentOrigin.AccountingUpload);
+        // Același fișier încărcat a doua oară e același document (ca la pfasimplu): nu se mai citește și nu
+        // devine a doua plată.
+        string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(command.File.Content));
+        ExpenseDocument? same = await db.ExpenseDocuments.AsNoTracking()
+            .Where(d => d.PfaRegistrationId == command.PfaId && d.ContentSha256 == sha)
+            .OrderBy(d => d.UploadedAtUtc)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (same is not null)
+        {
+            if (same.LedgerEntryId is not null)
+            {
+                return Result.Failure<ExpenseDocumentUploadResult>(LedgerUploadErrors.ExpenseDuplicate(same));
+            }
+
+            return Existing(same);
+        }
+
         Result<ExpenseReceiptReading> read = await extractor.ReadExpenseAsync(
             new ReceiptExtractionRequest(command.File.Content, command.File.ContentType, command.File.FileName), cancellationToken);
         // O citire eșuată nu pierde documentul: rămâne încărcat, fără propunere.
         ExpenseReceiptReading reading = read.IsSuccess ? read.Value : new ExpenseReceiptReading(null, null, null, null, []);
+        string? number = reading.Number is { Length: > 0 } readNumber ? LedgerSupport.Cut(readNumber.Trim(), 64) : null;
+
+        // Cheia naturală: același furnizor (CUI), număr, dată și total = același document, deja în registru.
+        if (reading is { MerchantCui.Length: > 0, Date: { } keyDate, Total: { } keyTotal } && number is not null)
+        {
+            ExpenseDocument? recorded = await db.ExpenseDocuments.AsNoTracking()
+                .Where(d => d.PfaRegistrationId == command.PfaId && d.LedgerEntryId != null && d.MerchantCui == reading.MerchantCui &&
+                            d.Number == number && d.Date == keyDate && d.Total == keyTotal)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (recorded is not null)
+            {
+                return Result.Failure<ExpenseDocumentUploadResult>(LedgerUploadErrors.ExpenseDuplicate(recorded));
+            }
+        }
+
+        Document document = await files.StoreAsync(
+            command.PfaId, command.File.Content, command.File.FileName, command.File.ContentType, cancellationToken, DocumentOrigin.AccountingUpload);
         LedgerRules rules = await LedgerSupport.RulesAsync(db, command.PfaId, cancellationToken);
         bool fuel = reading.Date is { } readDate &&
                     DeductibilityService.Classify(rules.Categories, readDate, reading.Merchant)?.Category == FuelCategory;
         IReadOnlyList<ExpenseLineDto> lines = ReceiptSplit.Suggest(reading.Lines ?? [], fuel);
+        IReadOnlyList<string> issues = read.IsSuccess
+            ? ReceiptChecks.Issues(reading, DateOnly.FromDateTime(DateTime.UtcNow), await LedgerSupport.ClosedPeriodsAsync(db, command.PfaId, cancellationToken))
+            : ["Documentul nu s-a putut citi: completează datele de pe el."];
 
         var expense = new ExpenseDocument
         {
@@ -109,25 +150,44 @@ internal sealed class UploadExpenseDocumentCommandHandler(
             Date = reading.Date,
             Total = reading.Total,
             ItemsJson = AccountingJson.Serialize(reading.Items),
-            Number = reading.Number is { Length: > 0 } number ? LedgerSupport.Cut(number.Trim(), 64) : null,
+            Number = number,
             BeneficiaryCui = reading.BeneficiaryCui is { Length: > 0 } buyer ? LedgerSupport.Cut(buyer, 16) : null,
             LinesJson = AccountingJson.Serialize(lines),
+            PaymentOnReceipt = reading.PaymentOnReceipt,
+            ContentSha256 = sha,
+            IssuesJson = AccountingJson.Serialize(issues),
             UploadedByUserId = userContext.UserId,
             UploadedAtUtc = DateTime.UtcNow,
         };
         db.ExpenseDocuments.Add(expense);
         AccountingAudit.Record(
             db, command.PfaId, nameof(ExpenseDocument), expense.Id, "UPLOAD", null,
-            new { command.File.FileName, reading.Merchant, reading.Date, reading.Total }, null, userContext.UserId);
+            new { command.File.FileName, reading.Merchant, reading.Date, reading.Total, reading.PaymentOnReceipt, issues }, null, userContext.UserId);
         await db.SaveChangesAsync(cancellationToken);
 
         LedgerEntryDto? proposed = await ProposeAsync(command.PfaId, reading, cancellationToken);
         return new ExpenseDocumentUploadResult(
             document.Id,
-            new ExpenseDocumentExtracted(reading.Merchant, reading.MerchantCui, reading.Date, reading.Total, reading.Items, expense.Number, expense.BeneficiaryCui, lines),
+            new ExpenseDocumentExtracted(reading.Merchant, reading.MerchantCui, reading.Date, reading.Total, reading.Items, expense.Number, expense.BeneficiaryCui, lines,
+                issues, reading.PaymentOnReceipt),
             proposed,
             expense.Id,
             reading.Total is { } total ? ReceiptSplit.PersonalAmount(lines, total) : 0);
+    }
+
+    /// <summary>Documentul încărcat deja și neconfirmat: aceeași citire, fără o a doua cerere la AI.</summary>
+    private static ExpenseDocumentUploadResult Existing(ExpenseDocument document)
+    {
+        IReadOnlyList<ExpenseLineDto> lines = AccountingJson.Deserialize<List<ExpenseLineDto>>(document.LinesJson, []);
+        return new ExpenseDocumentUploadResult(
+            document.DocumentId,
+            new ExpenseDocumentExtracted(
+                document.Merchant, document.MerchantCui, document.Date, document.Total,
+                AccountingJson.Deserialize<List<string>>(document.ItemsJson, []), document.Number, document.BeneficiaryCui, lines,
+                AccountingJson.Deserialize<List<string>>(document.IssuesJson, []), document.PaymentOnReceipt),
+            null,
+            document.Id,
+            document.Total is { } total ? ReceiptSplit.PersonalAmount(lines, total) : 0);
     }
 
     /// <summary>

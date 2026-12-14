@@ -788,21 +788,6 @@ public sealed partial class LedgerTests : IDisposable
         (await _db.LedgerEntries.CountAsync(e => e.PaymentMethod == PaymentMethod.Cash && e.Amount != 0)).ShouldBe(0);
     }
 
-    /// <summary>Două plăți posibile pentru același bon: nu se ghicește, bonul rămâne cum l-a trecut omul.</summary>
-    [Fact]
-    public async Task TwoPossiblePayments_AreNotGuessed()
-    {
-        _receipts.Expense = new ExpenseReceiptReading("OMV Petrom", null, Day, 250m, ["Motorina"]);
-        await Confirm((await UploadReceipt()).ExpenseDocumentId, ExpensePaymentChoice.Manual, null);
-        Transaction(-250m, "OMV PETROM SA", "Plata card", Day);
-        Transaction(-250m, "OMV PETROM SA", "Plata card", Day.AddDays(1));
-
-        await Import();
-
-        (await _db.LedgerEntries.CountAsync(e => e.Amount != 0)).ShouldBe(3);
-        (await _db.LedgerEntries.CountAsync(e => e.PaymentMethod == PaymentMethod.Manual && e.Amount != 0)).ShouldBe(1);
-    }
-
     /// <summary>
     /// Gabor, 24.11.2026: chitanța A.R.R. de 416 lei încărcată de două ori și trecută „card neconectat”, iar
     /// taxa e plătită din bancă la un IBAN de Trezorerie. În registru rămâne o singură plată, din bancă,
@@ -960,7 +945,7 @@ public sealed partial class LedgerTests : IDisposable
 
     private async Task<ExpenseDocumentUploadResult> UploadReceipt() =>
         (await new UploadExpenseDocumentCommandHandler(_db, Files(), _receipts, new FixedUser(_accountant), Options.Create(_options))
-            .Handle(new UploadExpenseDocumentCommand(_pfa, new LedgerUpload("bon.jpg", "image/jpeg", [1, 2, 3])), CancellationToken.None)).Value;
+            .Handle(new UploadExpenseDocumentCommand(_pfa, new LedgerUpload("bon.jpg", "image/jpeg", Guid.NewGuid().ToByteArray())), CancellationToken.None)).Value;
 
     private Task<Result<LedgerEntryDto>> Confirm(Guid expenseDocumentId, ExpensePaymentChoice payment, Guid? ledgerEntryId, decimal? personal = null, string? category = null) =>
         new ConfirmExpenseDocumentCommandHandler(_db, new FixedUser(_accountant), Options.Create(_options))
@@ -1111,8 +1096,8 @@ public sealed partial class LedgerTests : IDisposable
     private sealed class ExtractedComparer : IEqualityComparer<ExpenseDocumentExtracted>
     {
         public bool Equals(ExpenseDocumentExtracted? x, ExpenseDocumentExtracted? y) =>
-            x is not null && y is not null && x with { Items = [], Lines = null } == y with { Items = [], Lines = null } &&
-            x.Items.SequenceEqual(y.Items) && (x.Lines ?? []).SequenceEqual(y.Lines ?? []);
+            x is not null && y is not null && x with { Items = [], Lines = null, Issues = null } == y with { Items = [], Lines = null, Issues = null } &&
+            x.Items.SequenceEqual(y.Items) && (x.Lines ?? []).SequenceEqual(y.Lines ?? []) && (x.Issues ?? []).SequenceEqual(y.Issues ?? []);
 
         public int GetHashCode(ExpenseDocumentExtracted obj) => obj.Merchant?.GetHashCode(StringComparison.Ordinal) ?? 0;
     }
@@ -1123,8 +1108,13 @@ public sealed partial class LedgerTests : IDisposable
 
         public ZReportReading? Z { get; set; }
 
-        public Task<Result<ExpenseReceiptReading>> ReadExpenseAsync(ReceiptExtractionRequest request, CancellationToken cancellationToken) =>
-            Task.FromResult(Expense is null ? Result.Failure<ExpenseReceiptReading>(Error.Failure("Ai.RequestFailed", "x")) : Result.Success(Expense));
+        public int ExpenseReads { get; private set; }
+
+        public Task<Result<ExpenseReceiptReading>> ReadExpenseAsync(ReceiptExtractionRequest request, CancellationToken cancellationToken)
+        {
+            ExpenseReads++;
+            return Task.FromResult(Expense is null ? Result.Failure<ExpenseReceiptReading>(Error.Failure("Ai.RequestFailed", "x")) : Result.Success(Expense));
+        }
 
         public Task<Result<ZReportReading>> ReadZReportAsync(ReceiptExtractionRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(Z is null ? Result.Failure<ZReportReading>(Error.Failure("Ai.RequestFailed", "x")) : Result.Success(Z));

@@ -241,8 +241,14 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
             return payout;
         }
 
+        // Plata cu cardul fără contrapartidă: comerciantul e în detalii („Locatie … RO LUKOIL”).
+        string? counterparty = transaction.CounterpartyName?.Trim();
+        if (string.IsNullOrEmpty(counterparty))
+        {
+            counterparty = transaction.Amount < 0 ? CardMerchants.FromDetails(details) : null;
+        }
         LedgerEntry entry = LedgerSupport.New(
-            context.PfaId, date, LedgerSource.Bank, transaction.Id.ToString("N"), label, transaction.CounterpartyName,
+            context.PfaId, date, LedgerSource.Bank, transaction.Id.ToString("N"), label, counterparty,
             (details ?? transaction.CounterpartyName ?? (transaction.Amount > 0 ? "Încasare bancară" : "Plată bancară")).Trim(),
             transaction.Amount > 0 ? LedgerTransactionType.Other : LedgerTransactionType.Expense,
             PaymentMethod.Bank, transaction.Amount, transaction.Currency, LedgerEntryStatus.AutoImported, context.ClosedPeriods);
@@ -275,7 +281,7 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
         }
         else
         {
-            ExpenseCategoryRule? category = DeductibilityService.Classify(context.Rules.Categories, date, transaction.CounterpartyName, details);
+            ExpenseCategoryRule? category = DeductibilityService.Classify(context.Rules.Categories, date, counterparty, details);
             entry.Category = category?.Category;
             entry.ReconciliationStatus = ReconciliationStatus.Unmatched;
             if (category is null && !entry.ClosedPeriodFlag)

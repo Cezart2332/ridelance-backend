@@ -19,6 +19,9 @@ public enum RegisterExceptionKind
 
     /// <summary>Plata se potrivește cu mai multe facturi e-Factura: adminul alege care a fost plătită.</summary>
     InvoiceToChoose = 5,
+
+    /// <summary>Plata se potrivește la fel de bine cu mai multe bonuri încărcate: adminul alege bonul.</summary>
+    DocumentToChoose = 6,
 }
 
 /// <summary>Tranzacția bancară a unei înregistrări: referința de la provider și textul brut al băncii.</summary>

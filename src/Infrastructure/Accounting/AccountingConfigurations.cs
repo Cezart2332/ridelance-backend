@@ -657,7 +657,11 @@ internal sealed class ExpenseDocumentConfiguration : IEntityTypeConfiguration<Ex
         builder.Property(d => d.Number).HasMaxLength(64);
         builder.Property(d => d.BeneficiaryCui).HasMaxLength(16);
         builder.Property(d => d.LinesJson).AsJson();
+        builder.Property(d => d.PaymentOnReceipt).HasMaxLength(16);
+        builder.Property(d => d.ContentSha256).HasMaxLength(64);
+        builder.Property(d => d.IssuesJson).AsJson();
         builder.HasIndex(d => d.PfaRegistrationId);
+        builder.HasIndex(d => new { d.PfaRegistrationId, d.ContentSha256 });
         builder.RestrictToPfa(d => d.PfaRegistrationId);
         builder.RestrictToDocument(d => d.DocumentId);
         builder.HasOne<LedgerEntry>().WithMany().HasForeignKey(d => d.LedgerEntryId).OnDelete(DeleteBehavior.Restrict);

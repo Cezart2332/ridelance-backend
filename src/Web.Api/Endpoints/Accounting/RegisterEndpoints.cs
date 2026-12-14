@@ -17,6 +17,8 @@ internal sealed class RegisterEndpoints : IEndpoint
 
     public sealed record InvoiceLinkRequest(Guid EFacturaMessageId);
 
+    public sealed record DocumentLinkRequest(Guid DocumentEntryId);
+
     public void MapEndpoint(IEndpointRouteBuilder app)
     {
         RouteGroupBuilder group = app.MapGroup("accounting/pfas/{pfaId:guid}")
@@ -44,6 +46,15 @@ internal sealed class RegisterEndpoints : IEndpoint
             ICommandHandler<LinkPaymentToInvoiceCommand, LedgerEntryDto> handler,
             CancellationToken cancellationToken) =>
             (await handler.Handle(new LinkPaymentToInvoiceCommand(id, request.EFacturaMessageId), cancellationToken)).Match(Results.Ok, CustomResults.Problem))
+            .RequireAuthorization(Permissions.ManageAccounting)
+            .WithTags(Tags.Accounting);
+
+        app.MapPost("accounting/ledger-entries/{id:guid}/document", async (
+            Guid id,
+            DocumentLinkRequest request,
+            ICommandHandler<LinkPaymentToDocumentCommand, LedgerEntryDto> handler,
+            CancellationToken cancellationToken) =>
+            (await handler.Handle(new LinkPaymentToDocumentCommand(id, request.DocumentEntryId), cancellationToken)).Match(Results.Ok, CustomResults.Problem))
             .RequireAuthorization(Permissions.ManageAccounting)
             .WithTags(Tags.Accounting);
 

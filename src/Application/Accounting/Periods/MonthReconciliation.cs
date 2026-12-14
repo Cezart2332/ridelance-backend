@@ -31,6 +31,9 @@ public enum ReconciliationControl
 
     /// <summary>Registre §7: amortizarea lunii calculată pentru toate mijloacele fixe active.</summary>
     Depreciation = 10,
+
+    /// <summary>Invariantul: fiecare tranzacție și fiecare document sunt în registru exact o dată.</summary>
+    Consistency = 11,
 }
 
 /// <param name="Applicable">Fals când controlul nu privește PFA-ul (fără casă de marcat, fără Uber): trece.</param>
@@ -112,6 +115,7 @@ internal static class MonthReconciliation
             await BankBalanceAsync(db, pfaId, pfa.UserId, start, end, entries, options, cancellationToken),
             await FixedAssetsClassifiedAsync(db, pfaId, end, cancellationToken),
             await DepreciationAsync(db, pfaId, start, cancellationToken),
+            await ConsistencyAsync(db, pfaId, pfa.UserId, start, end, options, cancellationToken),
         ];
         controls = await WithExplanationsAsync(db, pfaId, period, controls, cancellationToken);
 
@@ -124,6 +128,26 @@ internal static class MonthReconciliation
     }
 
     private static string Lei(decimal value) => value.ToString("#,##0.00", Ro) + " lei";
+
+    /// <summary>Fiecare tranzacție și fiecare document exact o dată în registru (tieout).</summary>
+    private static async Task<ReconciliationControlDto> ConsistencyAsync(
+        IApplicationDbContext db, Guid pfaId, Guid userId, DateOnly start, DateOnly end, AccountingOptions options, CancellationToken cancellationToken)
+    {
+        Ledger.LedgerImportContext? context = await Ledger.RunLedgerImportCommandHandler.ContextAsync(db, pfaId, userId, options, cancellationToken);
+        if (context is null)
+        {
+            return new ReconciliationControlDto(ReconciliationControl.Consistency, true, false, "Registrele le ține titularul.");
+        }
+
+        IReadOnlyList<string> violations = await Ledger.LedgerConsistency.ViolationsAsync(db, context, start, end, cancellationToken);
+        if (violations.Count == 0)
+        {
+            return new ReconciliationControlDto(ReconciliationControl.Consistency, true, true, "Fiecare tranzacție și fiecare document sunt în registru o singură dată.");
+        }
+
+        string more = violations.Count > 5 ? $" Încă {violations.Count - 5}." : string.Empty;
+        return new ReconciliationControlDto(ReconciliationControl.Consistency, false, true, string.Join(" ", violations.Take(5)) + more);
+    }
 
     /// <summary>Controalele pe care Adminul le poate explica, în loc să le anuleze (registre §7).</summary>
     public static readonly IReadOnlySet<ReconciliationControl> Explainable =
