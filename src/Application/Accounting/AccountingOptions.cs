@@ -108,6 +108,12 @@ public sealed class AccountingOptions
     /// <summary>Toleranța de date la potrivirea unui bon cu plata din bancă (± zile; spec flux contabil Q2, R36).</summary>
     public int ExpenseMatchDays { get; init; } = 3;
 
+    /// <summary>
+    /// După câte zile un document încărcat fără plată găsită în extras devine întrebarea „Cum a fost plătit?”
+    /// (plan registre §3.4). Până atunci așteaptă plata și nu intră în RJIP.
+    /// </summary>
+    public int UnpaidDocumentDays { get; init; } = 5;
+
 
     /// <summary>Modelul pentru extracție; gol = modelul implicit OpenRouter.</summary>
     public string? ExtractionModel { get; init; }

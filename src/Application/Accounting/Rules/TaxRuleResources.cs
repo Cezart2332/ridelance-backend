@@ -283,7 +283,7 @@ internal static class TaxRuleDtos
     }
 
     public static object Category(ExpenseCategoryRule r) => new ExpenseCategoryRuleDto(
-        r.Id, r.Category, r.Label, r.VehicleRelated, r.DefaultDeductibility, r.CounterpartyPattern, r.ValidFrom, r.ValidTo);
+        r.Id, r.Category, r.Label, r.VehicleRelated, r.DefaultDeductibility, r.CounterpartyPattern, r.ValidFrom, r.ValidTo, r.LegalBasis, r.RequiredDocument);
 
     public static void Apply(ExpenseCategoryRule r, ExpenseCategoryRuleDto i)
     {
@@ -292,6 +292,8 @@ internal static class TaxRuleDtos
         r.VehicleRelated = i.VehicleRelated;
         r.DefaultDeductibility = i.DefaultDeductibility;
         r.CounterpartyPattern = string.IsNullOrWhiteSpace(i.CounterpartyPattern) ? null : i.CounterpartyPattern.Trim();
+        r.LegalBasis = string.IsNullOrWhiteSpace(i.LegalBasis) ? null : i.LegalBasis.Trim();
+        r.RequiredDocument = string.IsNullOrWhiteSpace(i.RequiredDocument) ? null : i.RequiredDocument.Trim();
         r.ValidFrom = i.ValidFrom;
         r.ValidTo = i.ValidTo;
     }

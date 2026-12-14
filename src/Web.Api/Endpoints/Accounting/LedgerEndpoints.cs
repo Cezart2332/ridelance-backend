@@ -116,7 +116,7 @@ internal sealed class LedgerEndpoints : IEndpoint
             }
 
             Result<LedgerEntryDto> result = await handler.Handle(
-                new ConfirmExpenseDocumentCommand(pfaId, id, payment, request.LedgerEntryId, request.PersonalAmount, request.Category), cancellationToken);
+                new ConfirmExpenseDocumentCommand(pfaId, id, payment, request.LedgerEntryId, request.PersonalAmount, request.Category, request.Date, request.Total), cancellationToken);
             return result.Match(Results.Ok, CustomResults.Problem);
         });
 

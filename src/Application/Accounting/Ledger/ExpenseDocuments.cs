@@ -66,13 +66,17 @@ public enum ExpensePaymentChoice
 /// <param name="LedgerEntryId">Plata din bancă, la <see cref="ExpensePaymentChoice.Bank"/>.</param>
 /// <param name="PersonalAmount">Partea personală confirmată; lipsă = propunerea din liniile bonului.</param>
 /// <param name="Category">Categoria cheltuielii; lipsă = cea a comerciantului, dacă se recunoaște.</param>
+/// <param name="Date">Data, completată de om doar când nu s-a putut citi de pe document.</param>
+/// <param name="Total">Totalul, completat de om doar când nu s-a putut citi de pe document.</param>
 public sealed record ConfirmExpenseDocumentCommand(
     Guid PfaId,
     Guid ExpenseDocumentId,
     ExpensePaymentChoice Payment,
     Guid? LedgerEntryId,
     decimal? PersonalAmount,
-    string? Category) : ICommand<LedgerEntryDto>;
+    string? Category,
+    DateOnly? Date = null,
+    decimal? Total = null) : ICommand<LedgerEntryDto>;
 
 internal static class ExpenseDocumentErrors
 {
@@ -112,6 +116,17 @@ internal sealed class ConfirmExpenseDocumentCommandHandler(IApplicationDbContext
         if (document.LedgerEntryId is not null)
         {
             return Result.Failure<LedgerEntryDto>(ExpenseDocumentErrors.AlreadyConfirmed);
+        }
+
+        // Ce n-a putut citi AI-ul completează omul; ce s-a citit nu se rescrie de aici.
+        if ((document.Total is null || document.Total <= 0) && command.Total is > 0 && command.Total == LedgerInvariants.Round(command.Total.Value))
+        {
+            document.Total = command.Total;
+        }
+
+        if (document.Date is null && command.Date is { } typed && typed <= DateOnly.FromDateTime(DateTime.UtcNow))
+        {
+            document.Date = typed;
         }
 
         if (document.Total is not { } total || total <= 0 || document.Date is not { } date)

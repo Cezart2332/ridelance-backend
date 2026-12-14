@@ -396,7 +396,9 @@ public sealed record ExpenseCategoryRuleDto(
     DeductibilityType DefaultDeductibility,
     string? CounterpartyPattern,
     DateOnly ValidFrom,
-    DateOnly? ValidTo);
+    DateOnly? ValidTo,
+    string? LegalBasis = null,
+    string? RequiredDocument = null);
 
 public sealed record ExchangeRateDto(string Currency, DateOnly Date, decimal Rate, string Source);
 
@@ -483,7 +485,9 @@ public sealed record ExpenseDocumentUploadResult(
     decimal SuggestedPersonalAmount = 0);
 
 /// <summary>Corpul confirmării unui bon: cum a fost plătit (R34) și ce parte e personală (R30).</summary>
-public sealed record ConfirmExpenseDocumentRequest(string Payment, Guid? LedgerEntryId, decimal? PersonalAmount, string? Category);
+/// <param name="Date">Data documentului, doar când nu s-a putut citi.</param>
+/// <param name="Total">Totalul documentului, doar când nu s-a putut citi.</param>
+public sealed record ConfirmExpenseDocumentRequest(string Payment, Guid? LedgerEntryId, decimal? PersonalAmount, string? Category, DateOnly? Date = null, decimal? Total = null);
 
 public sealed record ZReportExtracted(DateOnly? Date, string? ZNumber, decimal? Total);
 

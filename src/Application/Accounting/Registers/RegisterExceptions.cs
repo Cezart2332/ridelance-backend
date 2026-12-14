@@ -24,6 +24,9 @@ public sealed record InvoiceOptionDto(Guid EFacturaMessageId, string? Number, Da
 /// <param name="Why">De ce se potrivește, în cuvinte.</param>
 public sealed record DocumentOptionDto(Guid LedgerEntryId, DateOnly Date, string? Merchant, string Label, decimal Amount, string Why);
 
+/// <summary>O plată din bancă de aceeași sumă care poate fi cea a documentului.</summary>
+public sealed record PaymentOptionDto(Guid LedgerEntryId, DateOnly Date, string? Counterparty, decimal Amount);
+
 /// <summary>Un rând de rezolvat: tranzacția, textul băncii și propunerea, dacă există.</summary>
 /// <param name="CanApplyToSimilar">Are contrapartidă recunoscută (nume sau IBAN): se poate salva regula.</param>
 /// <param name="Reason">Motivul concret pentru care rândul n-a putut fi rezolvat automat.</param>
@@ -38,7 +41,9 @@ public sealed record RegisterExceptionItemDto(
     bool CanApplyToSimilar,
     string Reason = "",
     IReadOnlyList<InvoiceOptionDto>? Invoices = null,
-    IReadOnlyList<DocumentOptionDto>? Documents = null);
+    IReadOnlyList<DocumentOptionDto>? Documents = null,
+    Guid? ExpenseDocumentId = null,
+    IReadOnlyList<PaymentOptionDto>? Payments = null);
 
 public sealed record RegisterExceptionGroupDto(RegisterExceptionKind Kind, string Label, IReadOnlyList<RegisterExceptionItemDto> Items);
 
@@ -55,6 +60,7 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
     [
         (RegisterExceptionKind.InvoiceToChoose, "Factură de ales"),
         (RegisterExceptionKind.DocumentToChoose, "Bon de ales"),
+        (RegisterExceptionKind.PaymentUnknown, "Cum a fost plătit?"),
         (RegisterExceptionKind.UnidentifiedIncome, "Încasări neidentificate"),
         (RegisterExceptionKind.UnclassifiedPayment, "Plăți neclasificate"),
         (RegisterExceptionKind.TransferToConfirm, "Transferuri de confirmat"),
@@ -74,8 +80,11 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
         List<LedgerEntry> entries = await RegisterExceptionData.CandidatesAsync(db, query.PfaId, start, end, cancellationToken);
         Dictionary<Guid, BankTransaction> transactions = await RegisterExceptionData.TransactionsAsync(db, entries, cancellationToken);
         IReadOnlyDictionary<Guid, IReadOnlyList<EFacturaMessage>> choices = await RegisterExceptionData.InvoiceChoicesAsync(db, query.PfaId, entries, cancellationToken);
+        AccountingOptions settings = options?.Value ?? new AccountingOptions();
         IReadOnlyDictionary<Guid, IReadOnlyList<DocumentPaymentCandidate>> receipts = await DocumentPayments.ChoicesAsync(
-            db, query.PfaId, (options?.Value ?? new AccountingOptions()).ExpenseMatchDays, cancellationToken);
+            db, query.PfaId, settings.ExpenseMatchDays, cancellationToken);
+        IReadOnlyList<UnpaidDocument> unpaid = await DocumentPayments.UnpaidAsync(
+            db, query.PfaId, start, end, DateOnly.FromDateTime(DateTime.UtcNow), settings.UnpaidDocumentDays, settings.ExpenseMatchDays, cancellationToken);
 
         List<(RegisterExceptionKind Kind, RegisterExceptionItemDto Item)> items = [.. entries
             .Select(entry => (Entry: entry, Kind: KindOf(entry, choices, receipts)))
@@ -83,11 +92,39 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
             .OrderBy(pair => pair.Entry.Date)
             .Select(pair => (pair.Kind!.Value, Item(pair.Entry, pair.Kind!.Value, transactions.GetValueOrDefault(pair.Entry.BankTransactionId ?? Guid.Empty),
                 choices.GetValueOrDefault(pair.Entry.Id), receipts.GetValueOrDefault(pair.Entry.Id))))];
+        items.AddRange(unpaid.Select(u => (RegisterExceptionKind.PaymentUnknown, Unpaid(u))));
 
         List<RegisterExceptionGroupDto> groups = [.. Order
             .Select(group => new RegisterExceptionGroupDto(group.Kind, group.Label, [.. items.Where(i => i.Kind == group.Kind).Select(i => i.Item)]))
             .Where(group => group.Items.Count > 0)];
         return new RegisterExceptionsDto(query.PfaId, query.Year, items.Count, groups);
+    }
+
+    /// <summary>„Cum a fost plătit?”: documentul, cu plățile din bancă de aceeași sumă dintre care se poate alege.</summary>
+    private static RegisterExceptionItemDto Unpaid(UnpaidDocument unpaid)
+    {
+        ExpenseDocument document = unpaid.Document;
+        string merchant = document.Merchant ?? "comerciant necitit";
+        string number = document.Number is { Length: > 0 } n ? $" nr. {n}" : string.Empty;
+        string uploaded = DateOnly.FromDateTime(document.UploadedAtUtc).ToString("dd.MM.yyyy", System.Globalization.CultureInfo.InvariantCulture);
+        string reason = (unpaid.Unreadable, unpaid.Payments.Count) switch
+        {
+            (true, _) => $"Documentul încărcat pe {uploaded} nu s-a putut citi complet: completează data și totalul, apoi alege cum a fost plătit.",
+            (false, 0) => $"Bonul{number} de la {merchant} n-are plată în extras. Cum a fost plătit?",
+            _ => $"Bonul{number} de la {merchant} n-are plata la același comerciant. E una dintre plățile de mai jos?",
+        };
+
+        return new RegisterExceptionItemDto(
+            document.Id,
+            unpaid.Date,
+            -(document.Total ?? 0),
+            merchant,
+            null,
+            [],
+            false,
+            reason,
+            ExpenseDocumentId: document.Id,
+            Payments: [.. unpaid.Payments.Select(p => new PaymentOptionDto(p.Id, p.Date, p.Counterparty, p.Amount))]);
     }
 
     private static RegisterExceptionKind? KindOf(

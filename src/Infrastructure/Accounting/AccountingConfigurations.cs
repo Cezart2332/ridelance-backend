@@ -193,6 +193,8 @@ internal sealed class ExpenseCategoryRuleConfiguration : IEntityTypeConfiguratio
         builder.Property(r => r.Label).HasMaxLength(128).IsRequired();
         builder.Property(r => r.DefaultDeductibility).AsText();
         builder.Property(r => r.CounterpartyPattern).HasMaxLength(256);
+        builder.Property(r => r.LegalBasis).HasMaxLength(256);
+        builder.Property(r => r.RequiredDocument).HasMaxLength(128);
         builder.HasIndex(r => new { r.Category, r.ValidFrom }).IsUnique();
     }
 }
@@ -842,6 +844,20 @@ internal sealed class CounterpartyClassificationRuleConfiguration : IEntityTypeC
         builder.Property(r => r.Iban).HasMaxLength(34);
         builder.Property(r => r.Classification).AsText();
         builder.HasIndex(r => new { r.PfaRegistrationId, r.Incoming, r.NameKey });
+        builder.RestrictToPfa(r => r.PfaRegistrationId);
+        builder.RestrictToUser(r => r.CreatedByUserId);
+    }
+}
+
+internal sealed class SupplierCategoryRuleConfiguration : IEntityTypeConfiguration<SupplierCategoryRule>
+{
+    public void Configure(EntityTypeBuilder<SupplierCategoryRule> builder)
+    {
+        builder.ToTable("supplier_category_rules");
+        builder.HasKey(r => r.Id);
+        builder.Property(r => r.NameKey).HasMaxLength(256).IsRequired();
+        builder.Property(r => r.Category).HasMaxLength(64).IsRequired();
+        builder.HasIndex(r => new { r.PfaRegistrationId, r.NameKey }).IsUnique();
         builder.RestrictToPfa(r => r.PfaRegistrationId);
         builder.RestrictToUser(r => r.CreatedByUserId);
     }

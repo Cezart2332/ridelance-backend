@@ -126,6 +126,12 @@ public sealed class ExpenseCategoryRule : Entity, IAccountingRecord, IValidityPe
     /// <summary>Expresie regulată pe contrapartidă (sau MCC).</summary>
     public string? CounterpartyPattern { get; set; }
 
+    /// <summary>Temeiul legal al tratamentului (articolul din Codul fiscal), afișat lângă categorie.</summary>
+    public string? LegalBasis { get; set; }
+
+    /// <summary>Documentul justificativ cerut; fără el, în REF intră 0.</summary>
+    public string? RequiredDocument { get; set; }
+
     public DateOnly ValidFrom { get; set; }
     public DateOnly? ValidTo { get; set; }
 }

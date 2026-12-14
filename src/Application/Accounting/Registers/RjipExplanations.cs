@@ -22,6 +22,12 @@ public enum RegisterExceptionKind
 
     /// <summary>Plata se potrivește la fel de bine cu mai multe bonuri încărcate: adminul alege bonul.</summary>
     DocumentToChoose = 6,
+
+    /// <summary>
+    /// Un document încărcat n-are plată în extras după câteva zile: „Cum a fost plătit?” (din bancă, numerar
+    /// sau card personal). Până la răspuns nu intră în RJIP (plan registre §3.4).
+    /// </summary>
+    PaymentUnknown = 7,
 }
 
 /// <summary>Tranzacția bancară a unei înregistrări: referința de la provider și textul brut al băncii.</summary>

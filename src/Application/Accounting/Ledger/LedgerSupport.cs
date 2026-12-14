@@ -111,6 +111,11 @@ internal static class LedgerSupport
     public static async Task<SharedKernel.Result> ValidateAsync(IApplicationDbContext db, LedgerEntry entry, CancellationToken cancellationToken)
     {
         List<string> violations = [.. LedgerInvariants.Check(entry)];
+        if (PaymentChannels.Violation(entry) is { } channel)
+        {
+            violations.Add(channel);
+        }
+
         if (entry.BankTransactionId is { } transactionId)
         {
             decimal? amount = await db.BankTransactions.AsNoTracking()

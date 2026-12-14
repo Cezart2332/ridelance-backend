@@ -19,7 +19,7 @@ public sealed record RebuildLedgerCommand(Guid PfaId) : ICommand<LedgerRebuildRe
     /// Versiunea regulilor. O refacere rulează o singură dată pe versiune și PFA; o versiune nouă (reguli
     /// noi) le reface din nou la următorul deploy.
     /// </summary>
-    public const string Version = "registre-ca-la-carte-v2";
+    public const string Version = "registre-ca-la-carte-v3";
 }
 
 /// <param name="Skipped">PFA-ul nu are registre ținute de noi (PFAlone) sau a fost deja refăcut cu această versiune.</param>
@@ -68,6 +68,9 @@ internal sealed class RebuildLedgerCommandHandler(
             imported.Add(await source.ImportAsync(context, cancellationToken));
             await db.SaveChangesAsync(cancellationToken);
         }
+
+        await SupplierCategories.ApplyAsync(db, pfa.Id, context.Rules, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
 
         AccountingAudit.Record(db, pfa.Id, "PfaRegistration", pfa.Id, AuditAction, null,
             new { reclassified, imported = imported.Select(r => new { r.Source, r.Created, r.Updated }) }, Version, null);

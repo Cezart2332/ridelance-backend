@@ -31,6 +31,8 @@ internal static class LedgerErrors
 
     public static readonly Error AmountRequired = Error.Problem("Accounting.AmountRequired", "Suma trebuie să fie diferită de zero.");
 
+    public static readonly Error BankNeedsTransaction = Error.Problem("Accounting.BankNeedsTransaction", PaymentChannels.BankWithoutTransaction);
+
     public static Error Invariant(IEnumerable<string> violations) =>
         Error.Problem("Accounting.LedgerInvariant", string.Join(" ", violations));
 }
@@ -151,6 +153,12 @@ internal sealed class UpdateLedgerEntryCommandHandler(IApplicationDbContext db, 
         if (valid.IsFailure)
         {
             return Result.Failure<LedgerEntryDto>(valid.Error);
+        }
+
+        // D4: categoria aleasă de om rămâne a furnizorului, pentru cheltuielile lui de acum și de mai departe.
+        if (after.ContainsKey("category"))
+        {
+            await SupplierCategories.LearnAsync(db, entry, rules, userContext.UserId, cancellationToken);
         }
 
         AccountingAudit.Record(db, entry.PfaRegistrationId, nameof(LedgerEntry), entry.Id, "UPDATE", before, after, command.Reason.Trim(), userContext.UserId);
@@ -388,6 +396,12 @@ internal sealed class CreateManualLedgerEntryCommandHandler(IApplicationDbContex
         if (request.Category is not null && !await db.ExpenseCategoryRules.AnyAsync(r => r.Category == request.Category, cancellationToken))
         {
             return Result.Failure<LedgerEntryDto>(AccountingErrors.InvalidField("category"));
+        }
+
+        // „Bancă” vine doar din extras (plan registre §3.4): o înregistrare manuală e numerar sau card / cont neconectat.
+        if (request.PaymentMethod == PaymentMethod.Bank)
+        {
+            return Result.Failure<LedgerEntryDto>(LedgerErrors.BankNeedsTransaction);
         }
 
         // Semnul urmează tipul, ca în formularul din frontend: plățile negative, încasările pozitive.

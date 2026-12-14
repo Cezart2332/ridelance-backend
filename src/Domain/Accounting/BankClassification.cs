@@ -39,6 +39,22 @@ public enum BankClassification
 /// Regula învățată pe contrapartidă („Aplică la toate similare”): tranzacțiile bancare cu același
 /// nume normalizat (sau IBAN) și același sens primesc aceeași clasificare, fără să mai ajungă excepții.
 /// </summary>
+/// <summary>
+/// Categoria învățată pe furnizor (plan registre §3.5, D4): prima categorie confirmată de om pentru un furnizor
+/// sau comerciant se aplică automat cheltuielilor următoare fără categorie de la același furnizor.
+/// </summary>
+public sealed class SupplierCategoryRule : Entity, IAccountingRecord
+{
+    public Guid Id { get; set; }
+    public Guid PfaRegistrationId { get; set; }
+
+    /// <summary>Numele furnizorului, normalizat ca la regulile pe contrapartidă.</summary>
+    public string NameKey { get; set; } = string.Empty;
+    public string Category { get; set; } = string.Empty;
+    public Guid? CreatedByUserId { get; set; }
+    public DateTime CreatedAtUtc { get; set; } = DateTime.UtcNow;
+}
+
 public sealed class CounterpartyClassificationRule : Entity, IAccountingRecord
 {
     public Guid Id { get; set; }

@@ -45,7 +45,37 @@ internal sealed class RunLedgerImportCommandHandler(
             await db.SaveChangesAsync(cancellationToken);
         }
 
+        // D4: cheltuielile noi fără categorie primesc categoria învățată a furnizorului.
+        if (await SupplierCategories.ApplyAsync(db, context.PfaId, context.Rules, cancellationToken) > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        // Controlul la fiecare rulare (tieout): ce nu e exact într-un loc apare imediat, nu abia la închiderea lunii.
+        IReadOnlyList<string> control = await ControlAsync(db, context, DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
+        if (control.Count > 0 && results.Count > 0)
+        {
+            LedgerImportResult last = results[^1];
+            results[^1] = last with { Notes = [.. last.Notes, .. control.Select(v => $"Control: {v}")] };
+        }
+
         return results;
+    }
+
+    /// <summary>Invariantul registrelor pe luna curentă și cea trecută, dacă sunt deschise.</summary>
+    internal static async Task<IReadOnlyList<string>> ControlAsync(
+        IApplicationDbContext db, LedgerImportContext context, DateOnly today, CancellationToken cancellationToken)
+    {
+        var start = new DateOnly(today.Year, today.Month, 1);
+        start = start.AddMonths(-1);
+        if (context.ClosedPeriods.Contains(LedgerSupport.PeriodOf(start)))
+        {
+            start = start.AddMonths(1);
+        }
+
+        return context.ClosedPeriods.Contains(LedgerSupport.PeriodOf(today))
+            ? []
+            : await LedgerConsistency.ViolationsAsync(db, context, start, today, cancellationToken);
     }
 
     /// <summary>

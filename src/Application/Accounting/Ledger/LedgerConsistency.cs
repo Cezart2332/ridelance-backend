@@ -93,6 +93,29 @@ internal static class LedgerConsistency
             .Select(g => new { Count = g.Count(), Date = g.Min(e => e.Date), Amount = g.Min(e => e.Amount) })
             .ToListAsync(cancellationToken);
         violations.AddRange(shared.Select(s => $"Același document justifică {s.Count} plăți ({Lei(s.Amount)}, {Day(s.Date)})."));
+
+        List<string> closed = [.. context.ClosedPeriods];
+        int unpaid = (await db.ExpenseDocuments.AsNoTracking()
+                .Where(d => d.PfaRegistrationId == context.PfaId && d.LedgerEntryId == null && d.Date >= from && d.Date <= to && d.Total > 0)
+                .Select(d => d.Date!.Value)
+                .ToListAsync(cancellationToken))
+            .Count(date => !closed.Contains(LedgerSupport.PeriodOf(date)));
+        if (unpaid > 0)
+        {
+            violations.Add(unpaid == 1
+                ? "Un document încărcat n-are încă plată: răspunde la „Cum a fost plătit?”."
+                : $"{unpaid} documente încărcate n-au încă plată: răspunde la „Cum a fost plătit?”.");
+        }
+
+        int bankWithoutTransaction = await db.LedgerEntries.AsNoTracking()
+            .CountAsync(e => e.PfaRegistrationId == context.PfaId && e.PaymentMethod == PaymentMethod.Bank && e.BankTransactionId == null &&
+                             e.Amount != 0 && e.StornoOfEntryId == null && e.CorrectsEntryId == null && e.Date >= from && e.Date <= to, cancellationToken);
+        if (bankWithoutTransaction > 0)
+        {
+            violations.Add(bankWithoutTransaction == 1
+                ? "O plată e trecută „bancă” fără tranzacție în extras."
+                : $"{bankWithoutTransaction} plăți sunt trecute „bancă” fără tranzacție în extras.");
+        }
         return violations;
     }
 

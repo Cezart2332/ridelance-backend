@@ -32,7 +32,8 @@ public sealed record RegisterStatusDto(
 /// <summary><c>GET /accounting/pfas/{pfaId}/registers/status?year=</c></summary>
 public sealed record GetRegisterStatusQuery(Guid PfaId, int Year) : IQuery<RegisterStatusDto>;
 
-internal sealed class GetRegisterStatusQueryHandler(IApplicationDbContext db, IQueryHandler<GetRefQuery, RefView> refQuery)
+internal sealed class GetRegisterStatusQueryHandler(
+    IApplicationDbContext db, IQueryHandler<GetRefQuery, RefView> refQuery, Microsoft.Extensions.Options.IOptions<AccountingOptions>? options = null)
     : IQueryHandler<GetRegisterStatusQuery, RegisterStatusDto>
 {
     public async Task<Result<RegisterStatusDto>> Handle(GetRegisterStatusQuery query, CancellationToken cancellationToken)
@@ -51,6 +52,9 @@ internal sealed class GetRegisterStatusQueryHandler(IApplicationDbContext db, IQ
                   e.ReconciliationStatus == ReconciliationStatus.NeedsReview ||
                   e.TransactionType == LedgerTransactionType.PlatformSettlement),
             cancellationToken);
+        AccountingOptions settings = options?.Value ?? new AccountingOptions();
+        exceptions += (await Ledger.DocumentPayments.UnpaidAsync(
+            db, query.PfaId, start, end, DateOnly.FromDateTime(DateTime.UtcNow), settings.UnpaidDocumentDays, settings.ExpenseMatchDays, cancellationToken)).Count;
 
         int unclassified = await db.LedgerEntries.AsNoTracking().CountAsync(
             e => e.PfaRegistrationId == query.PfaId && e.Date >= start && e.Date <= end && e.StornoOfEntryId == null && !e.ClosedPeriodFlag &&
