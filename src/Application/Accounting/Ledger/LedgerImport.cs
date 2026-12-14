@@ -32,25 +32,11 @@ internal sealed class RunLedgerImportCommandHandler(
         }
 
         // PFAlone își completează singur registrele: nimic nu intră automat în ele.
-        if (await Payments.PlanAccess.ManagesOwnBooksAsync(db, pfa.UserId, cancellationToken))
+        LedgerImportContext? context = await ContextAsync(db, pfa.Id, pfa.UserId, options.Value, cancellationToken);
+        if (context is null)
         {
             return Result.Success<IReadOnlyList<LedgerImportResult>>([]);
         }
-
-        // Doar o colaborare înregistrată limitează importul: de la începutul ei și, după inactivare,
-        // până la data încheierii (B8). Fără rând, se importă tot istoricul disponibil.
-        PfaAccountingEngagement? engagement = await Pfas.PfaEngagements.LatestAsync(db, pfa.Id, cancellationToken);
-        DateOnly? from = engagement?.StartDate;
-        DateOnly? to = engagement?.Status == EngagementStatus.Inactive ? engagement.EndDate : null;
-
-        var context = new LedgerImportContext(
-            pfa.Id,
-            pfa.UserId,
-            from,
-            await LedgerSupport.RulesAsync(db, pfa.Id, cancellationToken),
-            await LedgerSupport.ClosedPeriodsAsync(db, pfa.Id, cancellationToken),
-            options.Value,
-            to);
 
         var results = new List<LedgerImportResult>();
         foreach (ILedgerSource source in sources.OrderBy(s => s.Order))
@@ -60,6 +46,34 @@ internal sealed class RunLedgerImportCommandHandler(
         }
 
         return results;
+    }
+
+    /// <summary>
+    /// Ce știe importul despre PFA: de când și până când se importă (colaborarea contabilă, B8), regulile și
+    /// lunile închise. Fără context pentru PFAlone, care își ține singur registrele.
+    /// </summary>
+    internal static async Task<LedgerImportContext?> ContextAsync(
+        IApplicationDbContext db, Guid pfaId, Guid userId, AccountingOptions options, CancellationToken cancellationToken)
+    {
+        if (await Payments.PlanAccess.ManagesOwnBooksAsync(db, userId, cancellationToken))
+        {
+            return null;
+        }
+
+        // Doar o colaborare înregistrată limitează importul: de la începutul ei și, după inactivare,
+        // până la data încheierii (B8). Fără rând, se importă tot istoricul disponibil.
+        PfaAccountingEngagement? engagement = await Pfas.PfaEngagements.LatestAsync(db, pfaId, cancellationToken);
+        DateOnly? from = engagement?.StartDate;
+        DateOnly? to = engagement?.Status == EngagementStatus.Inactive ? engagement.EndDate : null;
+
+        return new LedgerImportContext(
+            pfaId,
+            userId,
+            from,
+            await LedgerSupport.RulesAsync(db, pfaId, cancellationToken),
+            await LedgerSupport.ClosedPeriodsAsync(db, pfaId, cancellationToken),
+            options,
+            to);
     }
 }
 

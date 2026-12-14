@@ -91,4 +91,37 @@ public sealed class CounterpartyRulesTests
     [Fact]
     public void Merchants_AreNormalizedWithoutDiacriticsAndLegalForms() =>
         CounterpartyRules.NormalizeMerchant("Spălătoria Țăndărei S.R.L.").ShouldBe("SPALATORIA TANDAREI");
+
+    /// <summary>Gabor, 24.11.2026: taxa A.R.R. plătită la un IBAN de Trezorerie e o cheltuială, nu un impozit.</summary>
+    [Fact]
+    public void PublicFeesPaidThroughTheTreasuryAreNotTaxes()
+    {
+        Classify(-416, "A.R.R.Agentia Teritoriala Bucuresti", "RO12TREZ7005069XXX000123", "Tranzactie efectuata prin George Banking BCR").ShouldBe(CounterpartyKind.None);
+        CounterpartyRules.IsTaxAuthority("A.R.R.Agentia Teritoriala Bucuresti", "RO12TREZ7005069XXX000123", Options).ShouldBeFalse();
+        Classify(-416, "Trezoreria Sector 1", "RO12TREZ7005069XXX000123").ShouldBe(CounterpartyKind.Tax);
+        Classify(-416, null, "RO12TREZ7005069XXX000123").ShouldBe(CounterpartyKind.Tax);
+    }
+
+    /// <summary>Comisioanele BCR, oricum s-ar numi; plata cu cardul care pomenește „Comision 0 RON” nu e comision.</summary>
+    [Theory]
+    [InlineData("Comision Procesare prin sistem de compensare a platilor interbancare de mica valoare", CounterpartyKind.BankFee)]
+    [InlineData("Comision transmitere card debit business prin curier", CounterpartyKind.BankFee)]
+    [InlineData("Incasare comision restant cont: 2511.A01.0.1234567.0076.ROL.1", CounterpartyKind.BankFee)]
+    [InlineData("Tranzactie comerciant - Tranz Nr card XXXXXX1401, Suma platita 17.66 RON. Comision 0 RON. Locatie MIMIB893", CounterpartyKind.None)]
+    public void BankFeesStartWithComision(string details, CounterpartyKind kind) =>
+        Classify(-3.49m, null, details: details).ShouldBe(kind);
+
+    /// <summary>Banii de la o rudă (același nume de familie) nu sunt venit: se propune aportul, de confirmat.</summary>
+    [Fact]
+    public void MoneyFromARelativeIsAFamilyTransfer()
+    {
+        Classify(400, "IONELA POPESCU").ShouldBe(CounterpartyKind.FamilyTransfer);
+        BankClassifications.FromKind(CounterpartyKind.FamilyTransfer).ShouldBe(Domain.Accounting.BankClassification.OwnerContribution);
+        Classify(400, "MARIA IONESCU").ShouldBe(CounterpartyKind.None);
+        Classify(-400, "IONELA POPESCU").ShouldBe(CounterpartyKind.None);
+    }
+
+    [Fact]
+    public void TheSameMerchantWrittenWithOrWithoutSpaces() =>
+        CounterpartyRules.SimilarMerchant("A.R.R.Agentia Teritoriala Bucuresti", "A.R.R. Agentia Teritoriala Bucuresti").ShouldBeTrue();
 }

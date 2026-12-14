@@ -70,9 +70,18 @@ internal static class PlatformPayouts
 
     public static string Name(LedgerSource platform) => platform == LedgerSource.Bolt ? "Bolt" : "Uber";
 
-    /// <summary>Explicația din RJIP pentru banii intrați de la platformă.</summary>
-    public static string IncomeDescription(LedgerSource platform, string? details) =>
-        LedgerSupport.Cut($"Încasare {Name(platform)} din curse{(string.IsNullOrWhiteSpace(details) ? string.Empty : $": {details.Trim()}")}", LedgerSupport.DescriptionLength);
+    private static readonly Regex PayoutReference = new(@"\bPID\d+\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
+
+    /// <summary>
+    /// Explicația din RJIP pentru banii intrați de la platformă: „Încasare Bolt din curse, ref. PID…”. Textul
+    /// brut al băncii (IBAN-uri, coduri fiscale) rămâne în extras, nu în registru.
+    /// </summary>
+    public static string IncomeDescription(LedgerSource platform, string? details)
+    {
+        Match? match = string.IsNullOrWhiteSpace(details) ? null : PayoutReference.Match(details);
+        string? reference = match is { Success: true } ? match.Value.ToUpperInvariant() : null;
+        return LedgerSupport.Cut($"Încasare {Name(platform)} din curse{(reference is null ? string.Empty : $", ref. {reference}")}", LedgerSupport.DescriptionLength);
+    }
 }
 
 /// <summary>
@@ -116,25 +125,10 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
             return new LedgerImportResult(LedgerSource.Bank, 0, updated, []);
         }
 
-        List<Guid> rejected = await db.LedgerMatchProposals
-            .Where(p => p.PfaRegistrationId == context.PfaId && p.Accepted == false)
-            .Select(p => p.BankTransactionId)
-            .ToListAsync(cancellationToken);
-        Dictionary<BankTransaction, LedgerEntry> proposals = await ReceiptPaymentsAsync(context, identity, fresh, rejected, cancellationToken);
-        foreach ((BankTransaction transaction, LedgerEntry receipt) in proposals)
-        {
-            db.LedgerMatchProposals.Add(new LedgerMatchProposal
-            {
-                Id = Guid.NewGuid(),
-                PfaRegistrationId = context.PfaId,
-                BankTransactionId = transaction.Id,
-                LedgerEntryId = receipt.Id,
-                CreatedAtUtc = DateTime.UtcNow,
-            });
-        }
-
+        // Fiecare tranzacție devine o înregistrare. Bonurile deja trecute pentru aceeași plată se leagă de ea
+        // după import (DocumentPaymentSource), fără confirmare când potrivirea e unică.
         int created = 0;
-        foreach (BankTransaction transaction in fresh.Where(t => !proposals.ContainsKey(t)))
+        foreach (BankTransaction transaction in fresh)
         {
             LedgerEntry entry = Entry(context, identity, transaction, learned);
             DeductibilityService.Resolve(entry, context.Rules);
@@ -142,10 +136,7 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
             created++;
         }
 
-        IReadOnlyList<string> notes = proposals.Count == 0
-            ? []
-            : [$"{proposals.Count} plăți din bancă par să fie ale unor bonuri deja înregistrate; confirmă asocierea."];
-        return new LedgerImportResult(LedgerSource.Bank, created, updated, notes);
+        return new LedgerImportResult(LedgerSource.Bank, created, updated, []);
     }
 
     /// <summary>
@@ -201,44 +192,11 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
         return updated;
     }
 
-    /// <summary>
-    /// R36: bonurile plătite cu card neconectat (canal <c>MANUAL</c>, fără tranzacție) și plățile noi din bancă
-    /// cu aceeași sumă, același comerciant și data în ± N zile. Doar perechile unice, în ambele sensuri.
-    /// </summary>
-    private async Task<Dictionary<BankTransaction, LedgerEntry>> ReceiptPaymentsAsync(
-        LedgerImportContext context, PfaIdentity identity, List<BankTransaction> fresh, List<Guid> rejected, CancellationToken cancellationToken)
-    {
-        List<LedgerEntry> receipts = await db.LedgerEntries.AsNoTracking()
-            .Where(e => e.PfaRegistrationId == context.PfaId &&
-                        e.PaymentMethod == PaymentMethod.Manual &&
-                        e.BankTransactionId == null &&
-                        e.Amount < 0 &&
-                        e.Status != LedgerEntryStatus.Locked &&
-                        !db.LedgerMatchProposals.Any(p => p.LedgerEntryId == e.Id && p.Accepted != false))
-            .ToListAsync(cancellationToken);
-        if (receipts.Count == 0)
-        {
-            return [];
-        }
-
-        int days = context.Options.ExpenseMatchDays;
-        List<(BankTransaction Transaction, LedgerEntry Receipt)> pairs = [.. fresh
-            .Where(t => t.Amount < 0 && !rejected.Contains(t.Id) &&
-                        CounterpartyRules.Classify(t.Amount, t.CounterpartyName, t.CounterpartyIban, t.RemittanceInfo, identity, context.Options) == CounterpartyKind.None)
-            .SelectMany(t => receipts
-                .Where(r => r.Amount == t.Amount &&
-                            Math.Abs(r.Date.DayNumber - (t.BookingDate ?? t.ValueDate)!.Value.DayNumber) <= days &&
-                            (CounterpartyRules.SimilarMerchant(r.Counterparty, t.CounterpartyName) ||
-                             CounterpartyRules.SimilarMerchant(r.Counterparty, t.RemittanceInfo)))
-                .Select(r => (t, r)))];
-
-        return pairs
-            .Where(pair => pairs.Count(p => p.Transaction == pair.Transaction) == 1 && pairs.Count(p => p.Receipt.Id == pair.Receipt.Id) == 1)
-            .ToDictionary(pair => pair.Transaction, pair => pair.Receipt);
-    }
-
     /// <summary>Numele titularului și conturile proprii, pentru R40–R43.</summary>
-    private async Task<PfaIdentity> IdentityAsync(LedgerImportContext context, CancellationToken cancellationToken)
+    private Task<PfaIdentity> IdentityAsync(LedgerImportContext context, CancellationToken cancellationToken) =>
+        IdentityAsync(db, context, cancellationToken);
+
+    internal static async Task<PfaIdentity> IdentityAsync(IApplicationDbContext db, LedgerImportContext context, CancellationToken cancellationToken)
     {
         var pfa = await db.PfaRegistrations.AsNoTracking()
             .Where(p => p.Id == context.PfaId)
@@ -260,7 +218,7 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
     /// conturile proprii și plata la un IBAN de Trezorerie sunt sigure; o regulă învățată pe contrapartidă
     /// se aplică direct; titularul, ANAF după nume și comisionul bancar rămân propuneri de confirmat.
     /// </summary>
-    private static LedgerEntry Entry(
+    internal static LedgerEntry Entry(
         LedgerImportContext context, PfaIdentity identity, BankTransaction transaction, IReadOnlyList<CounterpartyClassificationRule> learned)
     {
         DateOnly date = (transaction.BookingDate ?? transaction.ValueDate)!.Value;
@@ -291,7 +249,8 @@ internal sealed class BankLedgerSource(IApplicationDbContext db) : ILedgerSource
         entry.BankTransactionId = transaction.Id;
 
         bool certain = kind == CounterpartyKind.InternalTransfer ||
-                       kind == CounterpartyKind.Tax && CounterpartyRules.IsTaxAuthority(transaction.CounterpartyName, transaction.CounterpartyIban, context.Options);
+                       kind == CounterpartyKind.Tax && CounterpartyRules.IsTaxAuthority(transaction.CounterpartyName, transaction.CounterpartyIban, context.Options) ||
+                       kind == CounterpartyKind.BankFee && CounterpartyRules.IsBankOwnCommission(transaction.CounterpartyName, details);
         BankClassification? proposal = BankClassifications.FromKind(kind);
         if (certain)
         {

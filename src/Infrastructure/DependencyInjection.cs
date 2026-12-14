@@ -254,6 +254,7 @@ public static class DependencyInjection
         services.AddHostedService<Infrastructure.Accounting.BnrExchangeRateImportJob>();
         services.AddHostedService<AccountingJobRunner>();
         services.AddHostedService<LedgerImportJob>();
+        services.AddHostedService<LedgerRebuildJob>();
         services.AddSingleton<LedgerRefreshQueue>();
         services.AddSingleton<Application.Abstractions.Services.ILedgerRefresh>(sp => sp.GetRequiredService<LedgerRefreshQueue>());
         services.AddHostedService(sp => sp.GetRequiredService<LedgerRefreshQueue>());

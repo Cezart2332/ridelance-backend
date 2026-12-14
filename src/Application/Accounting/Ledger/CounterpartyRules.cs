@@ -28,6 +28,12 @@ public enum CounterpartyKind
 
     /// <summary>Comisionul băncii pentru administrarea contului („plan fee”).</summary>
     BankFee = 6,
+
+    /// <summary>
+    /// Bani primiți de la cineva cu același nume de familie ca titularul (o rudă): nu e venit. Se propune
+    /// aportul titularului, de confirmat (poate fi și un împrumut).
+    /// </summary>
+    FamilyTransfer = 7,
 }
 
 /// <summary>Cine e PFA-ul pentru banca lui: numele titularului și conturile proprii.</summary>
@@ -78,8 +84,9 @@ public static class CounterpartyRules
 
         string text = string.Join(' ', new[] { counterpartyName, remittance }.Where(t => !string.IsNullOrWhiteSpace(t)));
 
-        // R42: Trezoreria are IBAN-uri RO..TREZ..; numele și detaliile acoperă restul.
-        if (amount < 0 &&
+        // R42: Trezoreria are IBAN-uri RO..TREZ..; numele și detaliile acoperă restul. O instituție care
+        // încasează prin Trezorerie o taxă sau un tarif (A.R.R., primăria) nu e ANAF: plata e o cheltuială.
+        if (amount < 0 && !IsPublicFeeInstitution(counterpartyName, remittance, options) &&
             ((counterpartyIban?.Contains("TREZ", StringComparison.OrdinalIgnoreCase) ?? false) ||
              text.Length > 0 && Regex.IsMatch(Normalize(text), options.TaxCounterpartyPattern, RegexOptions.CultureInvariant, PatternTimeout)))
         {
@@ -105,14 +112,53 @@ public static class CounterpartyRules
             return amount < 0 ? CounterpartyKind.OwnerWithdrawal : CounterpartyKind.OwnerContribution;
         }
 
-        // Comisionul de administrare al băncii.
+        // Comisioanele băncii.
         if (amount < 0 && text.Length > 0 &&
             Regex.IsMatch(Normalize(text), options.BankFeePattern, RegexOptions.CultureInvariant, PatternTimeout))
         {
             return CounterpartyKind.BankFee;
         }
 
+        // O rudă (același nume de familie) trimite bani în contul PFA: nu e venit, se întreabă.
+        if (amount > 0 && SharesFamilyName(counterpartyName, identity.OwnerNames))
+        {
+            return CounterpartyKind.FamilyTransfer;
+        }
+
         return CounterpartyKind.None;
+    }
+
+    /// <summary>
+    /// Operațiunea e chiar comisionul băncii, scris de bancă la începutul detaliilor („Comision procesare…”,
+    /// „Încasare comision restant cont”), fără altă contrapartidă: sigur, nu doar o propunere.
+    /// </summary>
+    public static bool IsBankOwnCommission(string? counterpartyName, string? remittance) =>
+        string.IsNullOrWhiteSpace(counterpartyName) &&
+        Normalize(remittance) is { Length: > 0 } text &&
+        (text.StartsWith("COMISION ", StringComparison.Ordinal) || text.StartsWith("INCASARE COMISION ", StringComparison.Ordinal));
+
+    /// <summary>
+    /// Contrapartida e o instituție publică ce încasează taxe și tarife (A.R.R., primăria), nu ANAF. Doar
+    /// numele contează; fără nume, detaliile. Numele care e chiar ANAF sau Trezoreria rămâne buget.
+    /// </summary>
+    public static bool IsPublicFeeInstitution(string? counterpartyName, string? remittance, AccountingOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        string name = Normalize(string.IsNullOrWhiteSpace(counterpartyName) ? remittance : counterpartyName);
+        return name.Length > 0 &&
+               Regex.IsMatch(name, options.PublicFeeCounterpartyPattern, RegexOptions.CultureInvariant, PatternTimeout) &&
+               !Regex.IsMatch(name, options.TaxCounterpartyPattern, RegexOptions.CultureInvariant, PatternTimeout);
+    }
+
+    /// <summary>
+    /// Contrapartida are un cuvânt din numele titularului (cel puțin 4 litere), dar nu e titularul: de regulă
+    /// o rudă cu același nume de familie („Ionela Gabor” pentru „Emil-George Gabor”).
+    /// </summary>
+    public static bool SharesFamilyName(string? counterpartyName, IEnumerable<string> ownerNames)
+    {
+        HashSet<string> counterparty = [.. Tokens(counterpartyName).Where(word => word.Length >= 4)];
+        return counterparty.Count > 0 &&
+               ownerNames.Any(owner => Tokens(owner).Any(counterparty.Contains));
     }
 
     /// <summary>IBAN de Trezorerie (<c>RO..TREZ..</c>): plata e sigur la buget, nu doar după nume.</summary>
@@ -125,7 +171,7 @@ public static class CounterpartyRules
     public static bool IsTaxAuthority(string? counterpartyName, string? counterpartyIban, AccountingOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        return IsTreasuryIban(counterpartyIban) ||
+        return IsTreasuryIban(counterpartyIban) && !IsPublicFeeInstitution(counterpartyName, null, options) ||
                !string.IsNullOrWhiteSpace(counterpartyName) &&
                Regex.IsMatch(Normalize(counterpartyName), options.TaxCounterpartyPattern, RegexOptions.CultureInvariant, PatternTimeout);
     }
@@ -230,6 +276,14 @@ public static class CounterpartyRules
         }
 
         if (a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        // Aceleași litere, cu altă despărțire: „A.R.R.Agentia” (ARRAGENTIA) și „A.R.R. Agentia” (ARR AGENTIA).
+        string compactA = a.Replace(" ", string.Empty, StringComparison.Ordinal);
+        string compactB = b.Replace(" ", string.Empty, StringComparison.Ordinal);
+        if (compactA.Contains(compactB, StringComparison.Ordinal) || compactB.Contains(compactA, StringComparison.Ordinal))
         {
             return true;
         }

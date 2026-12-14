@@ -31,7 +31,7 @@ public static class BankClassifications
         BankClassification.OwnerWithdrawal => "Transfer către titular",
         BankClassification.InternalTransfer => "Transfer între conturile PFA",
         BankClassification.TaxPayment => "Plată impozite/contribuții ANAF",
-        BankClassification.BankFee => "Comision administrare cont bancar",
+        BankClassification.BankFee => "Comision bancar",
         BankClassification.ActivityIncome => "Încasare venit din activitate",
         BankClassification.NonTaxable => "Încasare neimpozabilă",
         _ => "Cheltuială din activitate",
@@ -40,7 +40,7 @@ public static class BankClassifications
     /// <summary>Propunerea din contrapartidă, dacă există una.</summary>
     public static BankClassification? FromKind(CounterpartyKind kind) => kind switch
     {
-        CounterpartyKind.OwnerContribution => BankClassification.OwnerContribution,
+        CounterpartyKind.OwnerContribution or CounterpartyKind.FamilyTransfer => BankClassification.OwnerContribution,
         CounterpartyKind.OwnerWithdrawal => BankClassification.OwnerWithdrawal,
         CounterpartyKind.InternalTransfer => BankClassification.InternalTransfer,
         CounterpartyKind.Tax => BankClassification.TaxPayment,

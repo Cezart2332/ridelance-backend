@@ -7,10 +7,10 @@ public sealed class OpenRouterOptions
     public string? ApiKey { get; set; }
 
     /// <summary>
-    /// Gemini 3.8 Flash: cel mai bun la extragerea câmpurilor din documente (Roboflow Vision Evals,
-    /// sept. 2026) și citește nativ PDF-uri și poze. 2.5 Flash dispare din OpenRouter pe 20.10.2026.
+    /// Gemini 4 Hydrogen: citește nativ PDF-uri și poze (bonuri fotografiate, facturi, rapoarte Z).
+    /// Se schimbă din configurare (<c>OPENROUTER_MODEL</c>), fără cod.
     /// </summary>
-    public string Model { get; set; } = "google/gemini-3.8-flash";
+    public string Model { get; set; } = "google/gemini-4-hydrogen";
 
     /// <summary>
     /// Cât „gândește” modelul înainte să răspundă (<c>minimal</c>, <c>low</c>, <c>medium</c>, <c>high</c>);

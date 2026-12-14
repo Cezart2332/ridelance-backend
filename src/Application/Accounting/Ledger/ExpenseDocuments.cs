@@ -7,6 +7,7 @@ using Application.Accounting.Contracts;
 using Application.Accounting.Documents;
 using Domain.Accounting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using SharedKernel;
 
 namespace Application.Accounting.Ledger;
@@ -96,7 +97,7 @@ internal static class ExpenseDocumentErrors
 /// (o singură plată). Plătit numerar sau cu card / cont neconectat, bonul creează plata: numerar în
 /// casă, respectiv canalul <c>MANUAL</c>, fără nicio tranzacție inventată în contul conectat (R35).
 /// </summary>
-internal sealed class ConfirmExpenseDocumentCommandHandler(IApplicationDbContext db, IUserContext userContext)
+internal sealed class ConfirmExpenseDocumentCommandHandler(IApplicationDbContext db, IUserContext userContext, IOptions<AccountingOptions> options)
     : ICommandHandler<ConfirmExpenseDocumentCommand, LedgerEntryDto>
 {
     public async Task<Result<LedgerEntryDto>> Handle(ConfirmExpenseDocumentCommand command, CancellationToken cancellationToken)
@@ -172,7 +173,20 @@ internal sealed class ConfirmExpenseDocumentCommandHandler(IApplicationDbContext
             db, command.PfaId, nameof(ExpenseDocument), document.Id, "CONFIRM", null,
             new { payment = command.Payment.ToString(), ledgerEntryId = entry.Id, personal, entry.Category, entry.ReconciliationStatus }, null, userContext.UserId);
         await db.SaveChangesAsync(cancellationToken);
-        return await LedgerSupport.DtoAsync(db, entry.Id, cancellationToken);
+
+        // „Numerar” sau „card neconectat” nu inventează o a doua ieșire de bani: dacă plata e deja în extras,
+        // documentul devine justificativul ei, iar registrul arată plata din bancă.
+        if (command.Payment != ExpensePaymentChoice.Bank)
+        {
+            DocumentPaymentResult linked = await DocumentPayments.LinkAsync(
+                db, command.PfaId, await LedgerSupport.ClosedPeriodsAsync(db, command.PfaId, cancellationToken), rules, options.Value.ExpenseMatchDays, userContext.UserId, cancellationToken);
+            if (linked.Linked + linked.Duplicates > 0)
+            {
+                await db.SaveChangesAsync(cancellationToken);
+            }
+        }
+
+        return await LedgerSupport.DtoAsync(db, document.LedgerEntryId ?? entry.Id, cancellationToken);
     }
 
     /// <summary>R30: plata din bancă fără document, cu exact totalul bonului.</summary>

@@ -375,7 +375,7 @@ public sealed partial class LedgerTests : IDisposable
         exceptions.Groups.SelectMany(g => g.Items).Single(i => i.Amount == 630m).Proposal!.Label.ShouldBe("Aport titular");
         exceptions.Groups.SelectMany(g => g.Items).Single(i => i.Amount == -200m).Proposal!.Label.ShouldBe("Transfer către titular");
         exceptions.Groups.SelectMany(g => g.Items).Single(i => i.Amount == -567m).Proposal!.Label.ShouldBe("Plată impozite/contribuții ANAF");
-        exceptions.Groups.SelectMany(g => g.Items).Single(i => i.Amount == -50m).Proposal!.Label.ShouldBe("Comision administrare cont bancar");
+        exceptions.Groups.SelectMany(g => g.Items).Single(i => i.Amount == -50m).Proposal!.Label.ShouldBe("Comision bancar");
         exceptions.Total.ShouldBe(5);
 
         // Neclasificate: nu intră în REF.
@@ -425,7 +425,7 @@ public sealed partial class LedgerTests : IDisposable
         (await Status()).RjipExceptions.ShouldBe(1);
 
         RjipView rjip = (await new GetRjipQueryHandler(_db).Handle(new GetRjipQuery(_pfa, new DateOnly(2026, 7, 1), new DateOnly(2026, 7, 31)), CancellationToken.None)).Value;
-        rjip.Rows.ShouldHaveSingleItem().Operation.ShouldBe("Comision administrare cont bancar");
+        rjip.Rows.ShouldHaveSingleItem().Operation.ShouldBe("Comision bancar");
     }
 
     /// <summary>Rândurile importate înainte (fără propunere) primesc propunerea la următorul import, doar în lunile deschise.</summary>
@@ -749,46 +749,87 @@ public sealed partial class LedgerTests : IDisposable
         (await Confirm((await UploadReceipt()).ExpenseDocumentId, ExpensePaymentChoice.Bank, payment.Id)).Error.Code.ShouldBe("Accounting.TotalMismatch");
     }
 
-    /// <summary>Scenariul 7: bonul OMV de 250 înregistrat manual, apoi −250 în bancă la sync.</summary>
+    /// <summary>Scenariul 7: bonul OMV de 250 înregistrat „card neconectat”, apoi −250 în bancă la sync: o singură plată, din bancă.</summary>
     [Fact]
-    public async Task R36_ManualReceiptThenBankPayment_EndsAsOneEntryAfterAcceptance()
+    public async Task R36_ManualReceiptThenBankPayment_EndsAsOneBankPaymentWithTheReceipt()
     {
         _receipts.Expense = new ExpenseReceiptReading("OMV Petrom", null, Day, 250m, ["Motorina"], [new ReceiptLine("Motorina", 250m)]);
-        LedgerEntryDto manual = (await Confirm((await UploadReceipt()).ExpenseDocumentId, ExpensePaymentChoice.Manual, null)).Value;
+        ExpenseDocumentUploadResult upload = await UploadReceipt();
+        LedgerEntryDto manual = (await Confirm(upload.ExpenseDocumentId, ExpensePaymentChoice.Manual, null)).Value;
         Transaction(-250m, "OMV PETROM SA", "Plata card", Day.AddDays(1));
 
         IReadOnlyList<LedgerImportResult> imported = await Import();
-
-        (await _db.LedgerEntries.CountAsync()).ShouldBe(1);
-        imported.SelectMany(r => r.Notes).ShouldHaveSingleItem().ShouldContain("confirmă asocierea");
-        MatchProposalDto proposal = (await new ListMatchProposalsQueryHandler(_db).Handle(new ListMatchProposalsQuery(_pfa), CancellationToken.None)).Value.ShouldHaveSingleItem();
-        proposal.Entry.Id.ShouldBe(manual.Id);
-
-        LedgerEntryDto merged = (await new ResolveMatchProposalCommandHandler(_db, new FixedUser(_accountant))
-            .Handle(new ResolveMatchProposalCommand(proposal.Id, Accept: true), CancellationToken.None)).Value!;
         await Import();
 
-        (merged.Id, merged.PaymentMethod, merged.Date, merged.DocumentLabel).ShouldBe((manual.Id, PaymentMethod.Bank, Day.AddDays(1), "Extras 11.10.2026"));
-        (await _db.LedgerEntries.CountAsync()).ShouldBe(1);
-        (await _db.LedgerEntries.SingleAsync()).BankTransactionId.ShouldNotBeNull();
+        imported.SelectMany(r => r.Notes).ShouldContain(note => note.Contains("legate de plata lor din bancă"));
+        LedgerEntry payment = await _db.LedgerEntries.SingleAsync(e => e.Amount != 0);
+        (payment.PaymentMethod, payment.Date, payment.Amount, payment.SourceDocumentId, payment.DocumentDate)
+            .ShouldBe((PaymentMethod.Bank, Day.AddDays(1), -250m, (Guid?)upload.DocumentId, (DateOnly?)Day));
+        payment.BankTransactionId.ShouldNotBeNull();
+        (await _db.ExpenseDocuments.SingleAsync()).LedgerEntryId.ShouldBe(payment.Id);
+        LedgerEntry voided = await _db.LedgerEntries.SingleAsync(e => e.Id == manual.Id);
+        (voided.Amount, voided.SourceDocumentId).ShouldBe((0m, (Guid?)null));
+        RjipView rjip = (await new GetRjipQueryHandler(_db).Handle(new GetRjipQuery(_pfa, Day, Day.AddDays(1)), CancellationToken.None)).Value;
+        rjip.Rows.ShouldHaveSingleItem().BankOut.ShouldBe(250m);
     }
 
+    /// <summary>Bonul trecut „numerar” după ce plata cu cardul e deja în extras: rămâne plata din bancă, nu și una în numerar.</summary>
     [Fact]
-    public async Task R36_RejectedProposal_LetsTheBankPaymentBecomeItsOwnEntry()
+    public async Task CardPaymentDeclaredAsCash_IsTheBankPayment()
+    {
+        Transaction(-250m, "OMV PETROM SA", "Plata card", Day);
+        await Import();
+        _receipts.Expense = new ExpenseReceiptReading("OMV Petrom", null, Day, 250m, ["Motorina"]);
+
+        LedgerEntryDto confirmed = (await Confirm((await UploadReceipt()).ExpenseDocumentId, ExpensePaymentChoice.Cash, null)).Value;
+
+        (confirmed.PaymentMethod, confirmed.Amount).ShouldBe((PaymentMethod.Bank, -250m));
+        (await _db.LedgerEntries.CountAsync(e => e.Amount != 0)).ShouldBe(1);
+        (await _db.LedgerEntries.CountAsync(e => e.PaymentMethod == PaymentMethod.Cash && e.Amount != 0)).ShouldBe(0);
+    }
+
+    /// <summary>Două plăți posibile pentru același bon: nu se ghicește, bonul rămâne cum l-a trecut omul.</summary>
+    [Fact]
+    public async Task TwoPossiblePayments_AreNotGuessed()
     {
         _receipts.Expense = new ExpenseReceiptReading("OMV Petrom", null, Day, 250m, ["Motorina"]);
         await Confirm((await UploadReceipt()).ExpenseDocumentId, ExpensePaymentChoice.Manual, null);
-        Transaction(-250m, "OMV PETROM SA", "Plata card", Day.AddDays(2));
-        await Import();
-        LedgerMatchProposal proposal = await _db.LedgerMatchProposals.SingleAsync();
+        Transaction(-250m, "OMV PETROM SA", "Plata card", Day);
+        Transaction(-250m, "OMV PETROM SA", "Plata card", Day.AddDays(1));
 
-        (await new ResolveMatchProposalCommandHandler(_db, new FixedUser(_accountant))
-            .Handle(new ResolveMatchProposalCommand(proposal.Id, Accept: false), CancellationToken.None)).IsSuccess.ShouldBeTrue();
-        await Import();
         await Import();
 
-        (await _db.LedgerEntries.CountAsync()).ShouldBe(2);
-        (await _db.LedgerMatchProposals.CountAsync()).ShouldBe(1);
+        (await _db.LedgerEntries.CountAsync(e => e.Amount != 0)).ShouldBe(3);
+        (await _db.LedgerEntries.CountAsync(e => e.PaymentMethod == PaymentMethod.Manual && e.Amount != 0)).ShouldBe(1);
+    }
+
+    /// <summary>
+    /// Gabor, 24.11.2026: chitanța A.R.R. de 416 lei încărcată de două ori și trecută „card neconectat”, iar
+    /// taxa e plătită din bancă la un IBAN de Trezorerie. În registru rămâne o singură plată, din bancă,
+    /// cheltuială „Taxe și tarife”, justificată de chitanță; fără aport și fără plată în numerar.
+    /// </summary>
+    [Fact]
+    public async Task Gabor_ArrFeeUploadedTwice_IsOneBankPayment()
+    {
+        _db.ExpenseCategoryRules.Add(Category("TAXES_FEES", vehicle: false, DeductibilityType.Percent100, @"A\.?\s?R\.?\s?R\b|AGENTIA TERITORIALA"));
+        await _db.SaveChangesAsync();
+        Transaction(-416m, "A.R.R.Agentia Teritoriala Bucuresti", "Tranzactie efectuata prin George Banking BCR", Day, "RO12TREZ7005069XXX000123");
+        await Import();
+        _receipts.Expense = new ExpenseReceiptReading("A.R.R. Agentia Teritoriala Bucuresti", null, Day, 416m, ["Taxa atestat"]);
+        ExpenseDocumentUploadResult first = await UploadReceipt();
+        ExpenseDocumentUploadResult second = await UploadReceipt();
+
+        await Confirm(first.ExpenseDocumentId, ExpensePaymentChoice.Manual, null);
+        await Confirm(second.ExpenseDocumentId, ExpensePaymentChoice.Manual, null);
+        await Import();
+
+        LedgerEntry payment = await _db.LedgerEntries.SingleAsync(e => e.Amount != 0);
+        (payment.PaymentMethod, payment.TransactionType, payment.Category, payment.Amount)
+            .ShouldBe((PaymentMethod.Bank, LedgerTransactionType.Expense, "TAXES_FEES", -416m));
+        payment.SourceDocumentId.ShouldNotBeNull();
+        RjipView rjip = (await new GetRjipQueryHandler(_db).Handle(new GetRjipQuery(_pfa, Day, Day), CancellationToken.None)).Value;
+        RjipRow row = rjip.Rows.ShouldHaveSingleItem();
+        (row.BankOut, row.CashOut, row.CashIn).ShouldBe((416m, 0m, 0m));
     }
 
     /// <summary>Scenariul 1: Z nr. 157, 384 lei, cu 20 de bonuri.</summary>
@@ -862,11 +903,11 @@ public sealed partial class LedgerTests : IDisposable
             .Handle(new UploadClientExpenseDocumentCommand(new LedgerUpload("bon.jpg", "image/jpeg", [1])), CancellationToken.None)).Value;
 
         var stranger = new FixedUser(Guid.NewGuid());
-        (await new ConfirmClientExpenseDocumentCommandHandler(_db, stranger, new ConfirmExpenseDocumentCommandHandler(_db, stranger))
+        (await new ConfirmClientExpenseDocumentCommandHandler(_db, stranger, new ConfirmExpenseDocumentCommandHandler(_db, stranger, Options.Create(_options)))
             .Handle(new ConfirmClientExpenseDocumentCommand(uploaded.ExpenseDocumentId, ExpensePaymentChoice.Cash, null, null), CancellationToken.None))
             .Error.Code.ShouldBe("Accounting.NoPfa");
 
-        LedgerEntryDto cash = (await new ConfirmClientExpenseDocumentCommandHandler(_db, mine, new ConfirmExpenseDocumentCommandHandler(_db, mine))
+        LedgerEntryDto cash = (await new ConfirmClientExpenseDocumentCommandHandler(_db, mine, new ConfirmExpenseDocumentCommandHandler(_db, mine, Options.Create(_options)))
             .Handle(new ConfirmClientExpenseDocumentCommand(uploaded.ExpenseDocumentId, ExpensePaymentChoice.Cash, null, null), CancellationToken.None)).Value;
         (cash.Amount, cash.PaymentMethod).ShouldBe((-40m, PaymentMethod.Cash));
     }
@@ -911,6 +952,7 @@ public sealed partial class LedgerTests : IDisposable
             new PlatformLedgerSource(_db),
             new OblioLedgerSource(_db),
             new EFacturaLedgerSource(_db),
+            new DocumentPaymentSource(_db),
         ];
         return (await new RunLedgerImportCommandHandler(_db, sources, Options.Create(_options))
             .Handle(new RunLedgerImportCommand(_pfa), CancellationToken.None)).Value;
@@ -921,7 +963,7 @@ public sealed partial class LedgerTests : IDisposable
             .Handle(new UploadExpenseDocumentCommand(_pfa, new LedgerUpload("bon.jpg", "image/jpeg", [1, 2, 3])), CancellationToken.None)).Value;
 
     private Task<Result<LedgerEntryDto>> Confirm(Guid expenseDocumentId, ExpensePaymentChoice payment, Guid? ledgerEntryId, decimal? personal = null, string? category = null) =>
-        new ConfirmExpenseDocumentCommandHandler(_db, new FixedUser(_accountant))
+        new ConfirmExpenseDocumentCommandHandler(_db, new FixedUser(_accountant), Options.Create(_options))
             .Handle(new ConfirmExpenseDocumentCommand(_pfa, expenseDocumentId, payment, ledgerEntryId, personal, category), CancellationToken.None);
 
     private async Task<int> RecordReceipts(IReadOnlyList<FiscalReceiptInput> receipts) =>

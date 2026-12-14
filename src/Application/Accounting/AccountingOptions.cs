@@ -75,8 +75,19 @@ public sealed class AccountingOptions
     /// </summary>
     public string TaxCounterpartyPattern { get; init; } = @"\b(TREZORERIA|TREZORERIE|ANAF|DGRFP|AJFP|BUGETUL DE STAT|BUGET DE STAT|IMPOZIT|CONTRIBUTII|GHISEUL|MFINANTE)\b";
 
-    /// <summary>Comisionul de administrare al băncii, pe textul normalizat al plății.</summary>
-    public string BankFeePattern { get; init; } = @"\b(PLAN FEE|ACCOUNT FEE|MONTHLY FEE|SUBSCRIPTION FEE|MAINTENANCE FEE|COMISION ADMINISTRARE|TAXA ADMINISTRARE|COMISION ADMINISTRARE CONT|ABONAMENT CONT)\b";
+    /// <summary>
+    /// Comisioanele băncii, pe textul normalizat al plății: administrarea contului și orice operațiune care
+    /// începe cu „Comision” sau „Încasare comision” (BCR: „Comision procesare…”, „Comision transmitere card…”).
+    /// Plata cu cardul care doar menționează „Comision 0 RON” la mijloc nu e comision.
+    /// </summary>
+    public string BankFeePattern { get; init; } = @"\b(PLAN FEE|ACCOUNT FEE|MONTHLY FEE|SUBSCRIPTION FEE|MAINTENANCE FEE|COMISION ADMINISTRARE|TAXA ADMINISTRARE|COMISION ADMINISTRARE CONT|ABONAMENT CONT)\b|^(INCASARE )?COMISION\b";
+
+    /// <summary>
+    /// Instituțiile publice care încasează taxe și tarife prin Trezorerie, dar nu sunt ANAF (A.R.R., R.A.R.,
+    /// primării, DRPCIV, ONRC): plata la ele e o cheltuială a activității, nu un impozit. Pe numele normalizat
+    /// (fără puncte: „A.R.R.Agentia” devine „ARRAGENTIA”).
+    /// </summary>
+    public string PublicFeeCounterpartyPattern { get; init; } = @"(\bARR|AGENTIA TERITORIALA|AUTORITATEA RUTIERA|\bRAR\b|REGISTRUL AUTO|PRIMARIA|\bDRPCIV|\bDGPCI|\bONRC\b|REGISTRUL COMERTULUI|\bCNAIR\b|\bISCTR\b)";
 
     /// <summary>
     /// Contrapartidele bancare ale platformelor (expresii regulate pe numele plătitorului și pe
