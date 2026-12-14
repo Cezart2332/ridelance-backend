@@ -128,9 +128,35 @@ public sealed partial class LedgerTests
     [InlineData("Tranzactie comerciant. Locatie BUCURESTI 4421 RO MCD", "MCDONALDS")]
     [InlineData("Tranzactie comerciant. Locatie 991 RO FARMACIA TEI", "FARMACIA TEI")]
     [InlineData("Tranzactie comerciant. Locatie MIMIB893", null)]
-    [InlineData("Plata card OMV", null)]
+    [InlineData("Plata card OMV", "OMV PETROM")]
     public void CardMerchant_FromBcrDetails(string details, string? merchant) =>
         CardMerchants.FromDetails(details).ShouldBe(merchant);
+
+    /// <summary>Alte bănci, alt format: se acceptă doar un singur comerciant cunoscut, numit întreg, ca cuvânt.</summary>
+    [Theory]
+    [InlineData("Plata la POS non-BT cu card VISA epos 12/10/2026 LIDL DISCOUNT SRL BUCURESTI", "LIDL")]
+    [InlineData("Cumparare POS 10-10-2026 Nr. card: 4XXX Terminal: KAUFLAND 1234 BUCURESTI", "KAUFLAND")]
+    [InlineData("Card payment: Mega Image 0412", "MEGA IMAGE")]
+    [InlineData("OMV PETROM MARKETING SRL 4471", "OMV PETROM")]
+    [InlineData("Plata comerciant McDonald's 123 Brasov", "MCDONALDS")]
+    [InlineData("Plata RCS & RDS abonament", "DIGI")]
+    [InlineData("Plata Lidl si Kaufland", null)]
+    [InlineData("Transfer cont molid", null)]
+    [InlineData("PROFITUL SRL factura", null)]
+    [InlineData("Comision administrare cont", null)]
+    public void CardMerchant_FromAnyBank(string details, string? merchant) =>
+        CardMerchants.FromDetails(details).ShouldBe(merchant);
+
+    [Fact]
+    public async Task ACardPaymentAtAnotherBank_GetsItsMerchantAndCategory()
+    {
+        Transaction(-210m, null, "Plata la POS non-BT cu card VISA epos 12/10/2026 OMV PETROM 4471 BRASOV", Day);
+
+        await Import();
+
+        LedgerEntry fuel = await _db.LedgerEntries.SingleAsync();
+        (fuel.Counterparty, fuel.Category, fuel.PaymentMethod).ShouldBe(("OMV PETROM", "FUEL", PaymentMethod.Bank));
+    }
 
     [Fact]
     public async Task ACardPaymentWithoutCounterparty_GetsItsMerchantAndCategory()

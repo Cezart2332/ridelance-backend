@@ -6,7 +6,9 @@ namespace Application.Accounting.Ledger;
 /// Comerciantul unei plăți cu cardul, scos din detaliile băncii când extrasul n-are contrapartidă.
 /// BCR scrie „… Locatie &lt;terminal&gt; RO &lt;comerciant&gt;”, cu numele tăiat după câteva litere
 /// („RO LUKO”, „RO MCD”). Numele tăiat se completează doar dintr-un dicționar de comercianți cunoscuți,
-/// când începutul e al unuia singur; altfel rămâne cum e scris.
+/// când începutul e al unuia singur; altfel rămâne cum e scris. La celelalte bănci (BT, ING, Raiffeisen,
+/// Revolut) formatul detaliilor diferă, deci nu se ghicește o structură: se caută în text numele întregi
+/// din dicționar, ca cuvinte, și se acceptă doar când apare un singur comerciant cunoscut.
 /// </summary>
 public static class CardMerchants
 {
@@ -48,7 +50,44 @@ public static class CardMerchants
         ("EMAG", ["EMAG"]),
     ];
 
-    /// <summary>Comerciantul din detalii, întreg dacă e cunoscut; null fără „Locatie … RO …”.</summary>
+    /// <summary>Numele întregi, ca cuvinte, pentru detaliile fără „Locatie … RO …” (orice bancă).</summary>
+    private static readonly (string Name, Regex Words)[] Whole =
+    [
+        .. new (string Name, string Pattern)[]
+        {
+            ("LUKOIL", "LUKOIL"),
+            ("OMV PETROM", "OMV"),
+            ("PETROM", "PETROM"),
+            ("ROMPETROL", "ROMPETROL"),
+            ("MOL", "MOL"),
+            ("SOCAR", "SOCAR"),
+            ("GAZPROM", "GAZPROM"),
+            ("MCDONALDS", "MC ?DONALD'?S?"),
+            ("KFC", "KFC"),
+            ("BURGER KING", "BURGER ?KING"),
+            ("STARBUCKS", "STARBUCKS"),
+            ("GLOVO", "GLOVO"),
+            ("TAZZ", "TAZZ"),
+            ("KAUFLAND", "KAUFLAND"),
+            ("LIDL", "LIDL"),
+            ("CARREFOUR", "CARREFOUR"),
+            ("MEGA IMAGE", "MEGA ?IMAGE"),
+            ("PROFI", "PROFI"),
+            ("PENNY", "PENNY"),
+            ("AUCHAN", "AUCHAN"),
+            ("ORANGE", "ORANGE"),
+            ("VODAFONE", "VODAFONE"),
+            ("DIGI", "DIGI|RCS ?& ?RDS|RCS RDS"),
+            ("TELEKOM", "TELEKOM"),
+            ("DEDEMAN", "DEDEMAN"),
+            ("EMAG", "EMAG"),
+        }.Select(known => (known.Name, new Regex($@"(?<![A-Z0-9])(?:{known.Pattern})(?![A-Z0-9])", RegexOptions.CultureInvariant, Timeout))),
+    ];
+
+    /// <summary>
+    /// Comerciantul din detalii: din „Locatie … RO …” (BCR), întreg dacă e cunoscut; altfel singurul comerciant
+    /// cunoscut numit întreg în text; null când nu e niciunul sau sunt mai mulți.
+    /// </summary>
     public static string? FromDetails(string? details)
     {
         if (string.IsNullOrWhiteSpace(details))
@@ -59,7 +98,7 @@ public static class CardMerchants
         Match match = Location.Match(details);
         if (!match.Success)
         {
-            return null;
+            return Named(details);
         }
 
         string written = Regex.Replace(match.Groups["merchant"].Value.Trim().ToUpperInvariant(), @"\s+", " ", RegexOptions.None, Timeout);
@@ -69,6 +108,20 @@ public static class CardMerchants
         }
 
         return Resolve(written) ?? written;
+    }
+
+    /// <summary>Singurul comerciant cunoscut numit întreg în text (OMV PETROM acoperă și „PETROM”).</summary>
+    public static string? Named(string details)
+    {
+        ArgumentNullException.ThrowIfNull(details);
+        string text = details.ToUpperInvariant();
+        List<string> names = [.. Whole.Where(known => known.Words.IsMatch(text)).Select(known => known.Name).Distinct()];
+        if (names.Contains("OMV PETROM"))
+        {
+            names.Remove("PETROM");
+        }
+
+        return names.Count == 1 ? names[0] : null;
     }
 
     /// <summary>Numele întreg al comerciantului scris (poate tăiat), dacă îl recunoaște un singur nume cunoscut.</summary>
