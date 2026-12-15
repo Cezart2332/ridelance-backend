@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Application.Abstractions.Services;
 using Domain.Payments;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -36,10 +37,18 @@ internal sealed class StripeService : IStripeService
     private readonly ILogger<StripeService> _logger;
     private readonly string _webhookSecret;
     private readonly string _apiKeyFingerprint;
+    private readonly IHttpContextAccessor? _httpContextAccessor;
+    private readonly string? _baseUrl;
 
-    public StripeService(IConfiguration configuration, IHostEnvironment environment, ILogger<StripeService> logger)
+    public StripeService(
+        IConfiguration configuration,
+        IHostEnvironment environment,
+        ILogger<StripeService> logger,
+        IHttpContextAccessor? httpContextAccessor = null)
     {
         _logger = logger;
+        _httpContextAccessor = httpContextAccessor;
+        _baseUrl = configuration["App:BaseUrl"];
 
         string apiKey = configuration["Stripe:SecretKey"]
             ?? Environment.GetEnvironmentVariable("Stripe__SecretKey")
@@ -118,10 +127,11 @@ internal sealed class StripeService : IStripeService
             // Cuponul nostru sau codul scris deja în pagină e reducerea — nu mai cerem altul.
             AllowPromotionCodes = couponId is null && promotionCodeId is null ? true : null,
             Discounts = SessionDiscounts(couponId, promotionCodeId),
-            ReturnUrl = successUrl.Replace("{{CHECKOUT_SESSION_ID}}", "{CHECKOUT_SESSION_ID}"),
+            ReturnUrl = CheckoutReturn.Url(successUrl.Replace("{{CHECKOUT_SESSION_ID}}", "{CHECKOUT_SESSION_ID}"), _baseUrl),
             // Onboardingul flotei și opțiunile plătite ale unui anunț rămân în pagină: plata se încheie
             // într-un dialog, care reîncarcă singur starea, fără o redirecționare care ar pierde contextul.
-            RedirectOnCompletion = sessionMetadata?.GetValueOrDefault("fleetOnboarding") == "true" || sessionMetadata?.GetValueOrDefault("stayOnPage") == "true" ? "if_required" : null,
+            // La fel în aplicația mobilă: aplicația merge singură mai departe (vezi CheckoutReturn).
+            RedirectOnCompletion = CheckoutReturn.StaysOnPage(sessionMetadata, CheckoutReturn.IsNativeApp(_httpContextAccessor?.HttpContext)) ? "if_required" : null,
             CustomerEmail = customerEmail,
             Metadata = meta,
         };
