@@ -68,6 +68,9 @@ public static class ArrFleetRules
     ];
 
     /// <summary>Categoria în care intră fiecare document oficial încărcat de agent.</summary>
+    /// <summary>Secțiunea notificărilor pasului: aplicația le deschide la „ARR & Cont Flotă”.</summary>
+    public const string NotificationSection = "ArrFleet";
+
     public static DocumentCategory CategoryOf(ArrFleetOfficialDocument type) => type switch
     {
         ArrFleetOfficialDocument.TransportAuthorization => DocumentCategory.AutorizatieTransportAlternativ,

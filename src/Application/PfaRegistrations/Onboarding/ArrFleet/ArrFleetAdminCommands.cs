@@ -89,8 +89,9 @@ internal sealed class ChangeArrFleetStatusCommandHandler(IApplicationDbContext c
         {
             Id = Guid.NewGuid(),
             UserId = registration.UserId,
-            Text = $"ARR & Cont Flotă: {ArrFleetRules.StatusLabel(command.Status)}.",
+            Text = $"„ARR & Cont Flotă”: {ArrFleetRules.StatusLabel(command.Status)}.",
             Type = NotificationTypes.OnboardingStepUpdate,
+            SectionKey = ArrFleetRules.NotificationSection,
             IsRead = false,
             CreatedAtUtc = nowUtc,
         });
@@ -133,6 +134,7 @@ internal sealed class ReopenArrFleetCommandHandler(IApplicationDbContext context
             UserId = registration.UserId,
             Text = $"Pasul „ARR & Cont Flotă” a fost redeschis: {application.ReopenedReason}",
             Type = NotificationTypes.OnboardingStepUpdate,
+            SectionKey = ArrFleetRules.NotificationSection,
             IsRead = false,
             CreatedAtUtc = nowUtc,
         });
@@ -234,8 +236,9 @@ internal sealed class UploadArrFleetOfficialDocumentCommandHandler(
         {
             Id = Guid.NewGuid(),
             UserId = registration.UserId,
-            Text = $"Ai un document nou în dashboard: {ArrFleetRules.LabelOf(command.Type)}.",
+            Text = $"Ai un document nou: {ArrFleetRules.LabelOf(command.Type)}.",
             Type = NotificationTypes.DocumentStatusUpdate,
+            SectionKey = category.ToString(),
             IsRead = false,
             CreatedAtUtc = nowUtc,
         });

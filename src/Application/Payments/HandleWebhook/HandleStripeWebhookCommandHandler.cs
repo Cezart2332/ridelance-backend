@@ -372,7 +372,7 @@ internal sealed class HandleStripeWebhookCommandHandler(
             // Send in-app and push notifications
             string descriptionForNotification = mode == "payment"
                 ? BuildOneTimeDescription(session)
-                : $"Plan {session.Metadata?.GetValueOrDefault("customMetadata") ?? "RIDElance"}";
+                : PaymentNotificationTexts.Subscription(ParsePlan(subscriptionMetadata), ParseCycle(subscriptionMetadata));
 
             await SendPaymentNotificationsAsync(userId, descriptionForNotification, amountLei, mode, ct);
         }
@@ -702,7 +702,7 @@ internal sealed class HandleStripeWebhookCommandHandler(
             }
 
             // Send in-app and push notifications
-            await SendPaymentNotificationsAsync(sub.UserId, $"Plan {sub.Plan}", amountLei, "subscription", ct);
+            await SendPaymentNotificationsAsync(sub.UserId, PaymentNotificationTexts.Subscription(sub.Plan, sub.BillingCycle), amountLei, "subscription", ct);
         }
     }
 
@@ -1097,9 +1097,7 @@ internal sealed class HandleStripeWebhookCommandHandler(
     private async Task SendPaymentNotificationsAsync(Guid userId, string description, decimal amountLei, string mode, CancellationToken ct)
     {
         // 1. Create In-App Notification
-        string notificationText = mode == "payment"
-            ? $"Plată confirmată: {description} ({amountLei:N2} lei)."
-            : $"Plată confirmată: abonament {description} ({amountLei:N2} lei).";
+        string notificationText = PaymentNotificationTexts.Text(description, amountLei, mode == "payment");
 
         var notification = new Notification
         {
@@ -1121,9 +1119,7 @@ internal sealed class HandleStripeWebhookCommandHandler(
         if (user != null)
         {
             string pushTitle = "Plată confirmată";
-            string pushBody = mode == "payment"
-                ? $"Plata pentru {description} a fost înregistrată."
-                : $"Plata pentru abonament a fost efectuată.";
+            string pushBody = PaymentNotificationTexts.PushBody(description, amountLei, mode == "payment");
 
             // Keep push body very short (under 50 chars)
             if (pushBody.Length > 50)

@@ -43,6 +43,7 @@ public sealed class SubscriptionRenewalWebhookTests
         record.StripePaymentId.ShouldBe("in_renewal");
         record.Status.ShouldBe(PaymentStatus.Succeeded);
         subscription.NextBillingDateUtc.ShouldBe(PeriodEnd);
+        (await db.Notifications.SingleAsync()).Text.ShouldBe("Plată confirmată: abonament PFA Full, lunar (399,00 lei).");
     }
 
     [Fact]
@@ -141,6 +142,7 @@ public sealed class SubscriptionRenewalWebhookTests
 
         subscription.StripeSubscriptionId.ShouldBe("sub_monthly_new");
         ((StripeProxy)(object)stripe).Cancelled.ShouldBe(["sub_weekly_old"]);
+        (await db.Notifications.SingleAsync()).Text.ShouldBe("Plată confirmată: abonament PFA Full, lunar (399,00 lei).");
     }
 
     [Fact]
