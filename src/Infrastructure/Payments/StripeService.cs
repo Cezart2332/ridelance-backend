@@ -101,6 +101,54 @@ internal sealed class StripeService : IStripeService
             }
         }
 
+        string returnUrl = CheckoutReturn.Url(successUrl.Replace("{{CHECKOUT_SESSION_ID}}", "{CHECKOUT_SESSION_ID}"), _baseUrl);
+        // Onboardingul flotei și opțiunile plătite ale unui anunț rămân în pagină: plata se încheie
+        // într-un dialog, care reîncarcă singur starea, fără o redirecționare care ar pierde contextul.
+        // La fel în aplicația mobilă: aplicația merge singură mai departe (vezi CheckoutReturn).
+        string? redirect = CheckoutReturn.StaysOnPage(sessionMetadata, CheckoutReturn.IsNativeApp(_httpContextAccessor?.HttpContext)) ? "if_required" : null;
+
+        SessionCreateOptions options = CheckoutOptions(
+            // Planul, apoi opțiunile plătite: același abonament Stripe, deci aceeași facturare și
+            // aceeași anulare.
+            [
+                new SessionLineItemOptions { Price = priceId, Quantity = 1 },
+                .. (extraPriceIds ?? []).Select(extra => new SessionLineItemOptions { Price = extra, Quantity = 1 }),
+            ],
+            mode, returnUrl, redirect, customerEmail, meta, couponId, promotionCodeId);
+
+        var service = new SessionService();
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            return (await service.CreateAsync(options, cancellationToken: cancellationToken)).ClientSecret;
+        }
+
+        // Stripe refuză aceeași cheie cu alți parametri. Aceeași plată pornită pe site și în aplicație
+        // are altă adresă de întoarcere, deci e altă sesiune, nu o eroare.
+        string key = $"{idempotencyKey}:{Fingerprint($"{returnUrl}|{redirect}|{couponId}|{promotionCodeId}")}";
+        Session session = await service.CreateAsync(options, new RequestOptions { IdempotencyKey = key }, cancellationToken);
+
+        // Cheia întoarce răspunsul de atunci și după ce sesiunea s-a închis (de pildă, înlocuită de
+        // una cu reducere): o sesiune expirată nu se mai poate plăti, deci se deschide alta.
+        Session current = await service.GetAsync(session.Id, cancellationToken: cancellationToken);
+        if (current.Status == "expired")
+        {
+            session = await service.CreateAsync(options, cancellationToken: cancellationToken);
+        }
+
+        return session.ClientSecret;
+    }
+
+    /// <summary>Parametrii comuni ai oricărei plăți: la pornire și la înlocuirea ei cu una redusă.</summary>
+    private static SessionCreateOptions CheckoutOptions(
+        List<SessionLineItemOptions> lineItems,
+        string mode,
+        string returnUrl,
+        string? redirectOnCompletion,
+        string? customerEmail,
+        Dictionary<string, string> metadata,
+        string? couponId,
+        string? promotionCodeId)
+    {
         var options = new SessionCreateOptions
         {
             PaymentMethodTypes = ["card"],
@@ -110,36 +158,23 @@ internal sealed class StripeService : IStripeService
             {
                 Link = new SessionWalletOptionsLinkOptions { Display = "never" },
             },
-            // Planul, apoi opțiunile plătite: același abonament Stripe, deci aceeași facturare și
-            // aceeași anulare.
-            LineItems =
-            [
-                new SessionLineItemOptions
-                {
-                    Price = priceId,
-                    Quantity = 1,
-                },
-                .. (extraPriceIds ?? []).Select(extra => new SessionLineItemOptions { Price = extra, Quantity = 1 }),
-            ],
+            LineItems = lineItems,
             Mode = mode, // "payment" or "subscription"
             UiMode = "embedded_page",
             // Stripe refuză o sesiune care are și o reducere aplicată, și câmp de cod promoțional.
             // Cuponul nostru sau codul scris deja în pagină e reducerea — nu mai cerem altul.
             AllowPromotionCodes = couponId is null && promotionCodeId is null ? true : null,
             Discounts = SessionDiscounts(couponId, promotionCodeId),
-            ReturnUrl = CheckoutReturn.Url(successUrl.Replace("{{CHECKOUT_SESSION_ID}}", "{CHECKOUT_SESSION_ID}"), _baseUrl),
-            // Onboardingul flotei și opțiunile plătite ale unui anunț rămân în pagină: plata se încheie
-            // într-un dialog, care reîncarcă singur starea, fără o redirecționare care ar pierde contextul.
-            // La fel în aplicația mobilă: aplicația merge singură mai departe (vezi CheckoutReturn).
-            RedirectOnCompletion = CheckoutReturn.StaysOnPage(sessionMetadata, CheckoutReturn.IsNativeApp(_httpContextAccessor?.HttpContext)) ? "if_required" : null,
+            ReturnUrl = returnUrl,
+            RedirectOnCompletion = redirectOnCompletion,
             CustomerEmail = customerEmail,
-            Metadata = meta,
+            Metadata = metadata,
         };
 
         // For subscriptions: add billing_cycle_anchor to Monday 15:00 Romania time
-        if (mode == "subscription" && !string.IsNullOrEmpty(metadata))
+        if (mode == "subscription" && metadata.GetValueOrDefault("customMetadata") is { Length: > 0 } customMetadata)
         {
-            long? anchor = TryParseBillingAnchor(metadata);
+            long? anchor = TryParseBillingAnchor(customMetadata);
             if (anchor.HasValue)
             {
                 options.SubscriptionData = new SessionSubscriptionDataOptions
@@ -150,14 +185,82 @@ internal sealed class StripeService : IStripeService
             }
         }
 
+        return options;
+    }
+
+    public async Task<CheckoutDiscountResult> ApplyCheckoutDiscountAsync(
+        string clientSecret,
+        string code,
+        CancellationToken cancellationToken = default)
+    {
+        string sessionId = clientSecret.Split("_secret_", StringSplitOptions.None)[0];
+        if (!sessionId.StartsWith("cs_", StringComparison.Ordinal))
+        {
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.CheckoutClosed);
+        }
+
         var service = new SessionService();
-        RequestOptions? requestOptions = string.IsNullOrWhiteSpace(idempotencyKey)
-            ? null
-            : new RequestOptions { IdempotencyKey = idempotencyKey };
+        Session session;
+        try
+        {
+            session = await service.GetAsync(sessionId, new SessionGetOptions { Expand = ["line_items"] }, cancellationToken: cancellationToken);
+        }
+        catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.CheckoutClosed);
+        }
 
-        Session session = await service.CreateAsync(options, requestOptions, cancellationToken);
+        if (session.Status != "open" || session.ClientSecret is not null && session.ClientSecret != clientSecret)
+        {
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.CheckoutClosed);
+        }
 
-        return session.ClientSecret;
+        // Un cod pus mai devreme se poate înlocui; cuponul nostru (avansul deja plătit), nu.
+        if (session.Discounts?.Any(d => d.PromotionCodeId is null && d.CouponId is not null) == true)
+        {
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.AlreadyDiscounted);
+        }
+
+        string? promotionCodeId = await FindPromotionCodeIdAsync(code, cancellationToken);
+        if (promotionCodeId is null)
+        {
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.CodeNotFound);
+        }
+
+        SessionCreateOptions options = CheckoutOptions(
+            [.. session.LineItems.Data.Select(item => new SessionLineItemOptions { Price = item.Price.Id, Quantity = item.Quantity })],
+            session.Mode,
+            session.ReturnUrl,
+            session.RedirectOnCompletion,
+            session.CustomerEmail,
+            new Dictionary<string, string>(session.Metadata ?? []),
+            couponId: null,
+            promotionCodeId);
+
+        Session discounted;
+        try
+        {
+            discounted = await service.CreateAsync(options, cancellationToken: cancellationToken);
+        }
+        catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.BadRequest)
+        {
+            _logger.LogWarning(ex, "Stripe a refuzat codul de reducere pe sesiunea {SessionId}.", sessionId);
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.NotEligible);
+        }
+
+        try
+        {
+            await ExpireCheckoutAsync(sessionId, cancellationToken);
+        }
+        catch (StripeException ex)
+        {
+            // Plata veche tocmai a fost trimisă: două plăți deschise ar însemna două încasări.
+            _logger.LogWarning(ex, "Sesiunea {SessionId} nu s-a putut închide la aplicarea codului; se închide cea redusă.", sessionId);
+            await ExpireCheckoutAsync(discounted.Id, cancellationToken);
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.CheckoutClosed);
+        }
+
+        return new CheckoutDiscountResult(CheckoutDiscountOutcome.Applied, discounted.ClientSecret, discounted.AmountTotal);
     }
 
     public async Task<(string Status, string? CustomerEmail)> GetSessionStatusAsync(

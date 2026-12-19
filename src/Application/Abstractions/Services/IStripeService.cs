@@ -56,6 +56,16 @@ public interface IStripeService
     Task<string?> FindPromotionCodeIdAsync(string code, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Aplică un cod de reducere pe o plată deja deschisă. O sesiune Stripe nu-și poate schimba
+    /// reducerea, deci se deschide alta, cu aceleași produse și aceeași metadata, iar cea veche se
+    /// închide. La orice refuz plata de dinainte rămâne deschisă.
+    /// </summary>
+    Task<CheckoutDiscountResult> ApplyCheckoutDiscountAsync(
+        string clientSecret,
+        string code,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Retrieves the status and customer details of an existing Stripe Checkout Session.
     /// </summary>
     Task<(string Status, string? CustomerEmail)> GetSessionStatusAsync(
@@ -165,6 +175,28 @@ public sealed record CheckoutSessionPayment(string Status, string PaymentStatus,
     /// <summary>Formular trimis și bani intrați (sau nimic de încasat).</summary>
     public bool IsPaid => Status == "complete" && PaymentStatus is "paid" or "no_payment_required";
 }
+
+public enum CheckoutDiscountOutcome
+{
+    Applied,
+
+    /// <summary>Codul nu există, a expirat, e oprit sau și-a epuizat utilizările.</summary>
+    CodeNotFound,
+
+    /// <summary>Plata are deja o reducere a noastră (avansul din onboarding); Stripe acceptă una singură.</summary>
+    AlreadyDiscounted,
+
+    /// <summary>Codul există, dar Stripe nu-l acceptă pe plata asta (sumă minimă, doar clienți noi).</summary>
+    NotEligible,
+
+    /// <summary>Plata a fost trimisă sau a expirat între timp.</summary>
+    CheckoutClosed,
+}
+
+/// <summary>Plata cu reducerea aplicată.</summary>
+/// <param name="ClientSecret">Secretul plății noi; null dacă nu s-a aplicat nimic.</param>
+/// <param name="AmountTotalBani">Cât se plătește acum, cu reducerea scăzută.</param>
+public sealed record CheckoutDiscountResult(CheckoutDiscountOutcome Outcome, string? ClientSecret = null, long? AmountTotalBani = null);
 
 /// <summary>Refuzul ultimei încasări a unei facturi.</summary>
 public sealed record InvoicePaymentFailure(string? Code, string? DeclineCode, string? Message, string? HostedInvoicePage);
