@@ -245,7 +245,15 @@ internal sealed class StripeService : IStripeService
         catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.BadRequest)
         {
             _logger.LogWarning(ex, "Stripe a refuzat codul de reducere pe sesiunea {SessionId}.", sessionId);
-            return new CheckoutDiscountResult(CheckoutDiscountOutcome.NotEligible);
+            return new CheckoutDiscountResult(
+                ex.StripeError?.Code == "amount_too_small" ? CheckoutDiscountOutcome.AmountTooSmall : CheckoutDiscountOutcome.NotEligible);
+        }
+
+        // La abonamente Stripe poate deschide sesiunea și refuza abia plata: o oprim de aici.
+        if (discounted.AmountTotal is { } total && Pricing.IsBelowStripeMinimum(total))
+        {
+            await ExpireCheckoutAsync(discounted.Id, cancellationToken);
+            return new CheckoutDiscountResult(CheckoutDiscountOutcome.AmountTooSmall);
         }
 
         try

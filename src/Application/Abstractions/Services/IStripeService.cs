@@ -189,6 +189,9 @@ public enum CheckoutDiscountOutcome
     /// <summary>Codul există, dar Stripe nu-l acceptă pe plata asta (sumă minimă, doar clienți noi).</summary>
     NotEligible,
 
+    /// <summary>După reducere rămâne de plată sub minimul Stripe, dar nu zero.</summary>
+    AmountTooSmall,
+
     /// <summary>Plata a fost trimisă sau a expirat între timp.</summary>
     CheckoutClosed,
 }

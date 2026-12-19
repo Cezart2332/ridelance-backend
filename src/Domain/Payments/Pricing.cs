@@ -11,6 +11,27 @@ namespace Domain.Payments;
 /// </remarks>
 public static class Pricing
 {
+    /// <summary>
+    /// Cea mai mică sumă pe care o încasează Stripe în lei. 0 lei e permis, dar între 0 și 2 lei plata e
+    /// refuzată: un cod de 298 lei la un preț de 299 nu se putea folosi niciodată.
+    /// </summary>
+    public const long StripeMinimumBani = 200;
+
+    /// <summary>Suma rămasă după reducere e prea mică pentru Stripe (dar nu zero)?</summary>
+    public static bool IsBelowStripeMinimum(long amountBani) => amountBani is > 0 and < StripeMinimumBani;
+
+    /// <summary>Prețurile la care se scriu coduri de reducere, crescător.</summary>
+    public static IReadOnlyList<long> DiscountablePricesBani { get; } =
+    [
+        .. new[]
+        {
+            Plans.PfaAloneMonthlyBani, Plans.PfaFullMonthlyBani, Plans.PfaAloneAnnualBani, Plans.PfaFullAnnualBani,
+            Companies.FleetPricing.MonthlyBani, Companies.FleetPricing.AnnualBani,
+            PaidExtras.ExtraListingMonthlyBani, PaidExtras.HiddenPlateBani,
+            Services.InfiintarePfaBani, Services.SediuSocialAnnualBani, Services.StartRideBani,
+        }.Distinct().Order(),
+    ];
+
     /// <summary>Avansul plătit în onboarding.</summary>
     public static class OnboardingAdvance
     {

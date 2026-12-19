@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Application.Abstractions.Messaging;
 using Application.Abstractions.Services;
@@ -65,6 +66,16 @@ internal sealed partial class CreateDiscountCodeCommandHandler(IStripeService st
                 "Suma redusă trebuie să fie mai mare decât zero."));
         }
 
+        // Codul s-ar crea, dar Stripe l-ar refuza la fiecare plată.
+        if (command.AmountOffBani is { } off
+            && Pricing.DiscountablePricesBani.FirstOrDefault(price => Pricing.IsBelowStripeMinimum(price - off)) is > 0 and var blocked)
+        {
+            return Result.Failure<DiscountCode>(Error.Problem(
+                "Discount.BelowStripeMinimum",
+                $"La prețul de {Lei(blocked)} lei ar rămâne de plată {Lei(blocked - off)} lei, iar Stripe nu încasează sub {Lei(Pricing.StripeMinimumBani)} lei. " +
+                $"Alege cel mult {Lei(blocked - Pricing.StripeMinimumBani)} lei sau 100%."));
+        }
+
         if (command.MaxRedemptions is { } max && max < 1)
         {
             return Result.Failure<DiscountCode>(Error.Problem(
@@ -90,4 +101,6 @@ internal sealed partial class CreateDiscountCodeCommandHandler(IStripeService st
         DiscountCode created = await stripeService.CreateDiscountCodeAsync(newCode, cancellationToken);
         return Result.Success(created);
     }
+
+    private static string Lei(long bani) => (bani / 100m).ToString("0.##", CultureInfo.GetCultureInfo("ro-RO"));
 }

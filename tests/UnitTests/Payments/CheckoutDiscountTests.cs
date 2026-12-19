@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text;
 using Application.Abstractions.Services;
+using Application.Admin.Discounts;
 using Application.Payments.ApplyCheckoutDiscount;
+using Domain.Payments;
 using Infrastructure.Payments;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.FileProviders;
@@ -111,6 +113,45 @@ public sealed class CheckoutDiscountTests : IDisposable
     }
 
     [Fact]
+    public async Task ACodeThatLeavesOneLeuIsExplained_AndTheOpenPaymentStays()
+    {
+        _stripe.NewAmount = 100;
+
+        (await Service().ApplyCheckoutDiscountAsync(Secret, "TEST")).Outcome.ShouldBe(CheckoutDiscountOutcome.AmountTooSmall);
+
+        _stripe.Requests.ShouldNotContain("POST /v1/checkout/sessions/cs_test_old/expire");
+        _stripe.Requests[^1].ShouldBe("POST /v1/checkout/sessions/cs_test_new/expire");
+    }
+
+    [Fact]
+    public async Task AFreePaymentIsAllowed()
+    {
+        _stripe.NewAmount = 0;
+
+        (await Service().ApplyCheckoutDiscountAsync(Secret, "GRATIS")).ShouldBe(new(CheckoutDiscountOutcome.Applied, "cs_test_new_secret_xyz", 0));
+    }
+
+    [Theory]
+    [InlineData(29_800, false)]
+    [InlineData(29_701, false)]
+    [InlineData(29_700, true)]
+    [InlineData(29_600, true)]
+    [InlineData(29_900, true)]
+    [InlineData(13_800, false)]
+    public async Task TheAdminCannotCreateACodeStripeWouldAlwaysRefuse(long offBani, bool created)
+    {
+        Result<DiscountCode> result = await new CreateDiscountCodeCommandHandler(Service())
+            .Handle(new("RIDE98", offBani, null, 1, false, null), default);
+
+        result.IsSuccess.ShouldBe(created);
+        if (!created)
+        {
+            result.Error.Code.ShouldBe("Discount.BelowStripeMinimum");
+            _stripe.Requests.ShouldBeEmpty();
+        }
+    }
+
+    [Fact]
     public async Task IfTheOldPaymentWasJustSentTheDiscountedOneIsClosed()
     {
         _stripe.RefuseExpireOf = "cs_test_old";
@@ -195,6 +236,7 @@ public sealed class CheckoutDiscountTests : IDisposable
         public string PromotionCodes { get; set; } = """{"object":"list","data":[{"id":"promo_1","object":"promotion_code","code":"RIDE20","active":true}]}""";
         public bool RefuseCreate { get; set; }
         public string? RefuseExpireOf { get; set; }
+        public long NewAmount { get; set; } = 23920;
 
         public string Body(string method, string path) => _bodies.Single(b => b.Request == $"{method} {path}").Body;
 
@@ -207,12 +249,22 @@ public sealed class CheckoutDiscountTests : IDisposable
 
             if (path.EndsWith("/promotion_codes", StringComparison.Ordinal))
             {
+                if (request.Method == HttpMethod.Post)
+                {
+                    return Json("""{"id":"promo_2","object":"promotion_code","code":"RIDE98","active":true,"created":1797600000}""");
+                }
+
                 return Json(PromotionCodes);
             }
 
             if (path.EndsWith("/expire", StringComparison.Ordinal))
             {
                 return RefuseExpireOf is { } id && path.Contains(id, StringComparison.Ordinal) ? Refused() : Json("""{"id":"x","object":"checkout.session","status":"expired"}""");
+            }
+
+            if (path == "/v1/coupons")
+            {
+                return Json("""{"id":"c1","object":"coupon","duration":"once"}""");
             }
 
             if (request.Method == HttpMethod.Post)
@@ -222,7 +274,7 @@ public sealed class CheckoutDiscountTests : IDisposable
                     Keys.Add(keys.Single());
                 }
 
-                return RefuseCreate ? Refused() : Json("""{"id":"cs_test_new","object":"checkout.session","status":"open","client_secret":"cs_test_new_secret_xyz","amount_total":23920}""");
+                return RefuseCreate ? Refused() : Json($$$"""{"id":"cs_test_new","object":"checkout.session","status":"open","client_secret":"cs_test_new_secret_xyz","amount_total":{{{NewAmount}}}}""");
             }
 
             return Json($$$"""

@@ -37,6 +37,8 @@ internal sealed class ApplyCheckoutDiscountCommandHandler(IStripeService stripeS
                 Error.Problem("Checkout.DiscountCodeInvalid", "Codul de reducere nu e valid sau a expirat.")),
             { Outcome: CheckoutDiscountOutcome.AlreadyDiscounted } => Result.Failure<DiscountedCheckout>(
                 Error.Problem("Checkout.AlreadyDiscounted", "Plata are deja reducerea pentru avansul plătit. Nu se cumulează cu un cod.")),
+            { Outcome: CheckoutDiscountOutcome.AmountTooSmall } => Result.Failure<DiscountedCheckout>(
+                Error.Problem("Checkout.DiscountAmountTooSmall", "Cu acest cod ar rămâne de plată sub 2 lei, iar Stripe nu încasează sume atât de mici. Cere un alt cod.")),
             { Outcome: CheckoutDiscountOutcome.NotEligible } => Result.Failure<DiscountedCheckout>(
                 Error.Problem("Checkout.DiscountNotEligible", "Codul de reducere nu se poate folosi la plata aceasta.")),
             _ => Result.Failure<DiscountedCheckout>(Closed),
