@@ -12,6 +12,9 @@ internal sealed class AdminInvoicingEndpoints : IEndpoint
 {
     public sealed record AddressRequest(string? Address, string? City, string? County);
 
+    /// <param name="AmountBani">Gol: tot ce a rămas nestornat.</param>
+    public sealed record StornoRequest(long? AmountBani);
+
     public sealed record CheckRequest(bool UploadToTest);
 
     public void MapEndpoint(IEndpointRouteBuilder app)
@@ -48,8 +51,8 @@ internal sealed class AdminInvoicingEndpoints : IEndpoint
         manage.MapPut("address", async (Guid id, AddressRequest request, ICommandHandler<SetRidelanceInvoiceAddressCommand> handler, CancellationToken ct) =>
             (await handler.Handle(new SetRidelanceInvoiceAddressCommand(id, request.Address, request.City, request.County), ct)).Match(Results.NoContent, CustomResults.Problem));
 
-        manage.MapPost("storno", async (Guid id, ICommandHandler<StornoRidelanceInvoiceCommand> handler, CancellationToken ct) =>
-            (await handler.Handle(new StornoRidelanceInvoiceCommand(id), ct)).Match(Results.NoContent, CustomResults.Problem));
+        manage.MapPost("storno", async (Guid id, StornoRequest? request, ICommandHandler<StornoRidelanceInvoiceCommand> handler, CancellationToken ct) =>
+            (await handler.Handle(new StornoRidelanceInvoiceCommand(id, request?.AmountBani), ct)).Match(Results.NoContent, CustomResults.Problem));
     }
 
     private static IResult File(InvoiceFile file) => Results.File(file.Content, file.ContentType, file.FileName);

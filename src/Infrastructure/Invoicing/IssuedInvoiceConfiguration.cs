@@ -37,11 +37,12 @@ internal sealed class IssuedInvoiceConfiguration : IEntityTypeConfiguration<Issu
         builder.Property(i => i.SpvDownloadId).HasMaxLength(64);
         builder.Property(i => i.SpvError).HasMaxLength(2000);
 
-        // Un număr o singură dată în serie, o factură pe plată și un singur storno: le ține baza, nu codul.
+        // Un număr o singură dată în serie, o singură factură pe plată: le ține baza, nu codul.
         builder.HasIndex(i => new { i.SeriesName, i.SequenceNumber }).IsUnique().HasFilter("provider = 'Ridelance'");
         builder.HasIndex(i => i.PaymentRecordId, "ix_issued_invoices_own_payment").IsUnique().HasFilter("provider = 'Ridelance' AND payment_record_id IS NOT NULL");
         builder.HasIndex(i => i.ServiceOrderId, "ix_issued_invoices_own_order").IsUnique().HasFilter("provider = 'Ridelance' AND service_order_id IS NOT NULL");
-        builder.HasIndex(i => i.StornoOfInvoiceId).IsUnique().HasFilter("storno_of_invoice_id IS NOT NULL");
+        // Nu e unic: o factură se poate storna parțial de mai multe ori. Suma o ține emiterea.
+        builder.HasIndex(i => i.StornoOfInvoiceId).HasFilter("storno_of_invoice_id IS NOT NULL");
         builder.HasIndex(i => i.SpvStatus);
     }
 }

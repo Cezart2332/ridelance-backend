@@ -25,6 +25,7 @@ internal sealed class RidelanceInvoicePdf(IOptions<RidelanceInvoiceOptions> opti
         RidelanceInvoiceOptions seller = options.Value;
         string date = Date(invoice.IssueDate);
         bool storno = invoice.Kind == InvoiceKind.Storno;
+        string partial = original?.AmountBani > -invoice.AmountBani ? "parțial " : string.Empty;
         string total = Lei(invoice.AmountBani);
 
         return Document.Create(document => document.Page(page =>
@@ -112,7 +113,7 @@ internal sealed class RidelanceInvoicePdf(IOptions<RidelanceInvoiceOptions> opti
                     {
                         c.Item().Text("Furnizorul nu este înregistrat în scopuri de TVA.").FontSize(8.5f).FontColor(Muted);
                         string note = storno && original is not null
-                            ? $"Stornează factura {original.SeriesName} {original.Number} din {Date(original.IssueDate)}."
+                            ? $"Stornează {partial}factura {original.SeriesName} {original.Number} din {Date(original.IssueDate)}."
                             : "Plătită integral cu cardul, prin Stripe.";
                         c.Item().PaddingTop(3).Text(note).FontSize(8.5f).FontColor(Muted);
                     });

@@ -48,6 +48,32 @@ public sealed partial record InvoiceAddress(string Street, string City, string C
         return sector.Success ? new InvoiceAddress(street.Trim(), $"SECTOR{sector.Groups[1].Value}", code) : null;
     }
 
+    /// <summary>
+    /// Adresa din XML când nu știm tot: ce avem rămâne, iar ce lipsește e o liniuță. Validatorul ANAF o
+    /// acceptă, dar nu acceptă un câmp absent. Cere și un județ codificat: când nu-l știm, e al nostru
+    /// (<paramref name="fallbackCounty"/>); în București, fără sector cunoscut, e sectorul 1.
+    /// </summary>
+    public static InvoiceAddress OrPlaceholder(string? street, string? city, string? county, string fallbackCounty)
+    {
+        if (Create(street, city, county) is { } complete)
+        {
+            return complete;
+        }
+
+        string line = string.IsNullOrWhiteSpace(street) ? Unknown : street.Trim();
+        string place = string.IsNullOrWhiteSpace(city) ? Unknown : city.Trim();
+        string code = CountyIso(county) ?? (Plain(city).Contains("BUCURESTI", StringComparison.Ordinal) ? "RO-B" : fallbackCounty);
+        if (code != "RO-B")
+        {
+            return new InvoiceAddress(line, place, code);
+        }
+
+        Match sector = Sector().Match(Plain($"{city} {county} {street}"));
+        return new InvoiceAddress(line, $"SECTOR{(sector.Success ? sector.Groups[1].Value : "1")}", code);
+    }
+
+    private const string Unknown = "-";
+
     public static string? CountyIso(string? county)
     {
         string plain = Plain(county);

@@ -75,11 +75,11 @@ internal sealed class RidelanceInvoiceDispatcher(
         }
     }
 
-    /// <summary>Un pas spre SPV: adresele lipsă, ce e în curs la ANAF și, dacă e pornit, ce e de trimis.</summary>
+    /// <summary>Un pas spre SPV: facturile oprite fără adresă, ce e în curs la ANAF și, dacă e pornit, ce e de trimis.</summary>
     public async Task RunSpvAsync(DateTime nowUtc, CancellationToken cancellationToken)
     {
         await MarkLostAsync(nowUtc, cancellationToken);
-        await FillAddressesAsync(nowUtc, cancellationToken);
+        await ReleaseWaitingAsync(cancellationToken);
 
         bool automatic = Settings.SendToSpv;
         bool anythingToAsk = await db.IssuedInvoices.AnyAsync(
@@ -133,12 +133,7 @@ internal sealed class RidelanceInvoiceDispatcher(
             return Result.Failure(RidelanceInvoiceErrors.NotOurs);
         }
 
-        if (invoice.SpvStatus == InvoiceSpvStatus.NeedsData)
-        {
-            return Result.Failure(RidelanceInvoiceErrors.AddressIncomplete);
-        }
-
-        if (invoice.SpvStatus is not (InvoiceSpvStatus.Pending or InvoiceSpvStatus.Rejected or InvoiceSpvStatus.Uncertain))
+        if (invoice.SpvStatus is not (InvoiceSpvStatus.NeedsData or InvoiceSpvStatus.Pending or InvoiceSpvStatus.Rejected or InvoiceSpvStatus.Uncertain))
         {
             return Result.Failure(RidelanceInvoiceErrors.Locked);
         }
@@ -212,13 +207,6 @@ internal sealed class RidelanceInvoiceDispatcher(
             return Result.Failure(RidelanceInvoiceErrors.OriginalNotAccepted);
         }
 
-        if (InvoiceAddress.Create(invoice.ClientAddress, invoice.ClientCity, invoice.ClientCounty) is null)
-        {
-            invoice.SpvStatus = InvoiceSpvStatus.NeedsData;
-            await db.SaveChangesAsync(cancellationToken);
-            return Result.Failure(RidelanceInvoiceErrors.AddressIncomplete);
-        }
-
         string xml = InvoiceUbl.Build(Settings, invoice, original);
         invoice.SpvXml = xml;
         invoice.SpvStatus = InvoiceSpvStatus.Sending;
@@ -276,19 +264,21 @@ internal sealed class RidelanceInvoiceDispatcher(
         }
     }
 
-    private async Task FillAddressesAsync(DateTime nowUtc, CancellationToken cancellationToken)
+    /// <summary>
+    /// Facturile de dinainte, oprite fără adresă: se mai caută o dată adresa, apoi pleacă oricum.
+    /// </summary>
+    private async Task ReleaseWaitingAsync(CancellationToken cancellationToken)
     {
         List<IssuedInvoice> missing = await db.IssuedInvoices
-            .Where(i => i.Provider == InvoiceProvider.Ridelance && i.SpvStatus == InvoiceSpvStatus.NeedsData && i.UserId != null &&
-                        (i.SpvNextAttemptAtUtc == null || i.SpvNextAttemptAtUtc <= nowUtc))
+            .Where(i => i.Provider == InvoiceProvider.Ridelance && i.SpvStatus == InvoiceSpvStatus.NeedsData)
             .OrderBy(i => i.CreatedAtUtc)
             .Take(BatchSize)
             .ToListAsync(cancellationToken);
         foreach (IssuedInvoice invoice in missing)
         {
-            // Negăsită, se mai caută peste o oră: registrul ANAF nu se întreabă la fiecare minut.
-            bool filled = await issuer.FillAddressAsync(invoice, cancellationToken);
-            invoice.SpvNextAttemptAtUtc = filled ? null : nowUtc.AddHours(1);
+            await issuer.FillAddressAsync(invoice, cancellationToken);
+            invoice.SpvStatus = InvoiceSpvStatus.Pending;
+            invoice.SpvNextAttemptAtUtc = null;
         }
 
         if (missing.Count > 0)
@@ -390,9 +380,10 @@ internal sealed class RidelanceInvoiceDispatcher(
         IssuedInvoice? original = await OriginalAsync(invoice, cancellationToken);
         string number = $"{invoice.SeriesName} {invoice.Number}";
         bool storno = invoice.Kind == InvoiceKind.Storno;
+        string partial = original?.AmountBani > -invoice.AmountBani ? "parțial " : string.Empty;
         string title = storno ? "Factură storno RIDElance" : "Factura ta RIDElance";
         string text = storno
-            ? $"Ai atașată factura {number}, care stornează factura {original?.SeriesName} {original?.Number}."
+            ? $"Ai atașată factura {number}, care stornează {partial}factura {original?.SeriesName} {original?.Number}."
             : $"Ai atașată factura {number} pentru {invoice.Description}.";
         Uri site = Uri.TryCreate(configuration["App:BaseUrl"], UriKind.Absolute, out Uri? parsed) ? parsed : new Uri("/", UriKind.Relative);
         string html = mjml.Render(EmailTemplates.Notice(title, invoice.ClientName, [text], null, "Deschide RIDElance", site));

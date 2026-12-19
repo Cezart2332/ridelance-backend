@@ -5,6 +5,7 @@ using Application.Abstractions;
 using Application.Abstractions.Anaf;
 using Application.Abstractions.Services;
 using Application.Accounting.Anaf;
+using Application.Admin.Oblio;
 using Application.Payments.Invoicing;
 using Domain.Accounting;
 using Domain.Companies;
@@ -146,22 +147,54 @@ public sealed class RidelanceInvoicingTests : IDisposable
     }
 
     [Fact]
-    public async Task Without_an_address_the_invoice_is_issued_but_waits_for_the_spv()
+    public async Task Without_an_address_the_invoice_leaves_anyway()
     {
-        PfaRegistration pfa = await _db.PfaRegistrations.SingleAsync();
-        (pfa.Street, pfa.Cui) = (null, null);
-        await _db.SaveChangesAsync();
+        await WithoutPfaAddressAsync();
         IssuedInvoice invoice = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
-        invoice.SpvStatus.ShouldBe(InvoiceSpvStatus.NeedsData);
+        invoice.SpvStatus.ShouldBe(InvoiceSpvStatus.Pending);
 
         await Dispatcher().RunSpvAsync(Now, default);
-        _anaf.Uploads.ShouldBeEmpty();
 
-        // Dosarul se completează după plată: factura pleacă singură.
-        pfa.Street = "Exemplu";
+        // Liniuță unde nu știm și județul nostru: combinația pe care o acceptă validatorul ANAF.
+        (string Cif, string Xml, bool Consumer, bool Test) upload = _anaf.Uploads.Single();
+        upload.Consumer.ShouldBeTrue();
+        Buyer(upload.Xml).ShouldBe(("-", "-", "RO-IF"));
+        invoice.ClientAddress.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(null, null, null, "-", "-", "RO-IF")]
+    [InlineData("Str. A 1", null, null, "Str. A 1", "-", "RO-IF")]
+    [InlineData(null, "Cluj-Napoca", "Cluj", "-", "Cluj-Napoca", "RO-CJ")]
+    [InlineData(null, "București", null, "-", "SECTOR1", "RO-B")]
+    [InlineData(null, "Sector 4", "București", "-", "SECTOR4", "RO-B")]
+    [InlineData("Str. A 1", "Cluj-Napoca", "Cluj", "Str. A 1", "Cluj-Napoca", "RO-CJ")]
+    public void What_is_known_of_the_address_is_kept(string? street, string? city, string? county, string line, string place, string code) =>
+        InvoiceAddress.OrPlaceholder(street, city, county, "RO-IF").ShouldBe(new InvoiceAddress(line, place, code));
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_invoice_stopped_earlier_without_an_address_is_released(bool withAccount)
+    {
+        await WithoutPfaAddressAsync();
+        IssuedInvoice invoice = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+        invoice.SpvStatus = InvoiceSpvStatus.NeedsData;
+        invoice.SpvNextAttemptAtUtc = Now.AddHours(1);
+        invoice.UserId = withAccount ? _user : null;
         await _db.SaveChangesAsync();
-        await Dispatcher().RunSpvAsync(Now.AddHours(2), default);
-        _anaf.Uploads.Single().Consumer.ShouldBeTrue();
+
+        await Dispatcher().RunSpvAsync(Now, default);
+
+        invoice.SpvStatus.ShouldBe(InvoiceSpvStatus.Processing);
+        _anaf.Uploads.Count.ShouldBe(1);
+    }
+
+    private static (string Street, string City, string County) Buyer(string xml)
+    {
+        XElement buyer = XDocument.Parse(xml).Descendants().Single(e => e.Name.LocalName == "AccountingCustomerParty");
+        string Of(string name) => buyer.Descendants().Single(e => e.Name.LocalName == name).Value;
+        return (Of("StreetName"), Of("CityName"), Of("CountrySubentity"));
     }
 
     [Fact]
@@ -217,19 +250,21 @@ public sealed class RidelanceInvoicingTests : IDisposable
         card.AiIdentityMismatch = mismatch;
         await _db.SaveChangesAsync();
 
-        (await Issuer().IssueForPaymentAsync(Payment(), default))!.SpvStatus.ShouldBe(InvoiceSpvStatus.NeedsData);
+        (await Issuer().IssueForPaymentAsync(Payment(), default))!.ClientAddress.ShouldBeNull();
     }
 
     [Fact]
-    public async Task An_invoice_waiting_for_an_address_leaves_once_the_id_card_is_read()
+    public async Task A_released_invoice_takes_the_address_read_meanwhile()
     {
         await WithoutPfaAddressAsync();
-        (await Issuer().IssueForPaymentAsync(Payment(), default))!.SpvStatus.ShouldBe(InvoiceSpvStatus.NeedsData);
+        IssuedInvoice invoice = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+        invoice.SpvStatus = InvoiceSpvStatus.NeedsData;
+        await _db.SaveChangesAsync();
 
         IdCard(("DOMICILIU_JUDET", "CJ"), ("DOMICILIU_LOCALITATE", "Cluj-Napoca"), ("DOMICILIU_STRADA", "Str. A"), ("DOMICILIU_NUMAR", "1"));
-        await Dispatcher().RunSpvAsync(Now.AddHours(2), default);
+        await Dispatcher().RunSpvAsync(Now, default);
 
-        _anaf.Uploads.Single().Consumer.ShouldBeTrue();
+        Buyer(_anaf.Uploads.Single().Xml).ShouldBe(("Str. A nr. 1", "Cluj-Napoca", "RO-CJ"));
     }
 
     private async Task<PfaRegistration> WithoutPfaAddressAsync()
@@ -432,7 +467,7 @@ public sealed class RidelanceInvoicingTests : IDisposable
     public async Task A_storno_is_a_negative_invoice_that_waits_for_the_original()
     {
         IssuedInvoice original = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
-        IssuedInvoice storno = (await Issuer().StornoAsync(original.Id, default)).Value;
+        IssuedInvoice storno = (await Issuer().StornoAsync(original.Id, null, default)).Value;
         (storno.Number, storno.AmountBani, storno.Kind).ShouldBe(("000002", -13_900L, InvoiceKind.Storno));
 
         (await Dispatcher().SendNowAsync(storno.Id, default)).Error.ShouldBe(RidelanceInvoiceErrors.OriginalNotAccepted);
@@ -452,11 +487,59 @@ public sealed class RidelanceInvoicingTests : IDisposable
     {
         Guid payment = Payment();
         IssuedInvoice original = (await Issuer().IssueForPaymentAsync(payment, default))!;
-        IssuedInvoice storno = (await Issuer().StornoAsync(original.Id, default)).Value;
+        IssuedInvoice storno = (await Issuer().StornoAsync(original.Id, null, default)).Value;
 
-        (await Issuer().StornoAsync(original.Id, default)).Error.ShouldBe(RidelanceInvoiceErrors.AlreadyStorno);
-        (await Issuer().StornoAsync(storno.Id, default)).Error.ShouldBe(RidelanceInvoiceErrors.CannotStorno);
+        (await Issuer().StornoAsync(original.Id, null, default)).Error.ShouldBe(RidelanceInvoiceErrors.AlreadyStorno);
+        (await Issuer().StornoAsync(storno.Id, null, default)).Error.ShouldBe(RidelanceInvoiceErrors.CannotStorno);
         (await Issuer().IssueForPaymentAsync(payment, default)).ShouldBeNull();
+    }
+
+    [Fact]
+    public async Task A_partial_storno_leaves_the_rest_to_be_reversed_later()
+    {
+        IssuedInvoice original = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+        original.SpvStatus = InvoiceSpvStatus.Accepted;
+        await _db.SaveChangesAsync();
+
+        IssuedInvoice part = (await Issuer().StornoAsync(original.Id, 5_000, default)).Value;
+        (part.Number, part.AmountBani).ShouldBe(("000002", -5_000L));
+        part.Description.ShouldStartWith("Storno parțial RLN 000001");
+        (await Issuer().StornoAsync(original.Id, 8_901, default)).Error.Description.ShouldContain("89,00 lei");
+
+        // Fără alt clic: jobul trimite stornarea la ANAF.
+        await Dispatcher().RunSpvAsync(Now, default);
+        var xml = XDocument.Parse(_anaf.Uploads.Single().Xml);
+        Value(xml, "InvoicedQuantity").ShouldBe("-1");
+        Value(xml, "PriceAmount").ShouldBe("50.00");
+        Value(xml, "TaxInclusiveAmount").ShouldBe("-50.00");
+        xml.Descendants().Single(e => e.Name.LocalName == "InvoiceDocumentReference").Value.ShouldContain("RLN000001");
+
+        (await Issuer().StornoAsync(original.Id, null, default)).Value.AmountBani.ShouldBe(-8_900);
+        (await Issuer().StornoAsync(original.Id, 1, default)).Error.ShouldBe(RidelanceInvoiceErrors.AlreadyStorno);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-100)]
+    [InlineData(13_901)]
+    public async Task A_storno_stays_within_the_invoice(long amountBani)
+    {
+        IssuedInvoice original = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+
+        (await Issuer().StornoAsync(original.Id, amountBani, default)).Error.Code.ShouldBe("Invoice.StornoAmount");
+        (await _db.IssuedInvoices.CountAsync()).ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task The_list_shows_how_much_was_reversed()
+    {
+        IssuedInvoice original = (await Issuer().IssueForPaymentAsync(Payment(), default))!;
+        await Issuer().StornoAsync(original.Id, 5_000, default);
+
+        List<IssuedInvoiceDto> list = (await new GetIssuedInvoicesQueryHandler(_db).Handle(new(), default)).Value;
+
+        list.Single(i => i.Id == original.Id).StornoBani.ShouldBe(5_000);
+        list.Single(i => i.Kind == "Storno").StornoBani.ShouldBe(0);
     }
 
     [Fact]
@@ -466,7 +549,7 @@ public sealed class RidelanceInvoicingTests : IDisposable
         _db.IssuedInvoices.Add(oblio);
         await _db.SaveChangesAsync();
 
-        (await Issuer().StornoAsync(oblio.Id, default)).Error.ShouldBe(RidelanceInvoiceErrors.NotOurs);
+        (await Issuer().StornoAsync(oblio.Id, null, default)).Error.ShouldBe(RidelanceInvoiceErrors.NotOurs);
         (await Dispatcher().SendNowAsync(oblio.Id, default)).Error.ShouldBe(RidelanceInvoiceErrors.NotOurs);
         await Dispatcher().SendEmailsAsync(default);
         _email.Sent.ShouldBeEmpty();

@@ -79,8 +79,11 @@ public sealed class RidelanceInvoiceIssuer(
         return await SaveAsync(invoice, cancellationToken);
     }
 
-    /// <summary>Stornarea integrală: o factură nouă, cu minus, care o numește pe cea veche.</summary>
-    public async Task<Result<IssuedInvoice>> StornoAsync(Guid invoiceId, CancellationToken cancellationToken)
+    /// <summary>
+    /// Stornarea: o factură nouă, cu minus, care o numește pe cea veche. Fără sumă se stornează tot ce a
+    /// rămas; cu sumă, doar atât, iar restul se poate storna mai târziu.
+    /// </summary>
+    public async Task<Result<IssuedInvoice>> StornoAsync(Guid invoiceId, long? amountBani, CancellationToken cancellationToken)
     {
         if (!Settings.Enabled)
         {
@@ -103,12 +106,24 @@ public sealed class RidelanceInvoiceIssuer(
             return Result.Failure<IssuedInvoice>(RidelanceInvoiceErrors.CannotStorno);
         }
 
-        if (await db.IssuedInvoices.AnyAsync(i => i.StornoOfInvoiceId == invoiceId, cancellationToken))
+        // Numărul se ia înaintea sumei deja stornate: două stornări deodată ori se ciocnesc pe număr și se
+        // reiau, ori a doua o vede pe prima. Altfel ar putea trece împreună peste valoarea facturii.
+        IssuedInvoice storno = await NewAsync(original.Description, 0, cancellationToken);
+        long reversed = -(await db.IssuedInvoices.Where(i => i.StornoOfInvoiceId == invoiceId).SumAsync(i => (long?)i.AmountBani, cancellationToken) ?? 0);
+        long remaining = original.AmountBani - reversed;
+        if (remaining <= 0)
         {
             return Result.Failure<IssuedInvoice>(RidelanceInvoiceErrors.AlreadyStorno);
         }
 
-        IssuedInvoice storno = await NewAsync($"Storno {original.SeriesName} {original.Number}: {original.Description}", -original.AmountBani, cancellationToken);
+        long amount = amountBani ?? remaining;
+        if (amount <= 0 || amount > remaining)
+        {
+            return Result.Failure<IssuedInvoice>(RidelanceInvoiceErrors.StornoAmount(remaining));
+        }
+
+        storno.AmountBani = -amount;
+        storno.Description = Cut($"{(amount < original.AmountBani ? "Storno parțial" : "Storno")} {original.SeriesName} {original.Number}: {original.Description}", 512)!;
         storno.Kind = InvoiceKind.Storno;
         storno.StornoOfInvoiceId = original.Id;
         storno.UserId = original.UserId;
@@ -137,7 +152,6 @@ public sealed class RidelanceInvoiceIssuer(
         invoice.ClientAddress = Cut(client.Address, 256);
         invoice.ClientCity = Cut(client.City, 128);
         invoice.ClientCounty = Cut(client.County, 64);
-        invoice.SpvStatus = InvoiceSpvStatus.Pending;
         return true;
     }
 
@@ -293,9 +307,8 @@ public sealed class RidelanceInvoiceIssuer(
         invoice.ClientAddress = Cut(client.Address, 256);
         invoice.ClientCity = Cut(client.City, 128);
         invoice.ClientCounty = Cut(client.County, 64);
-        invoice.SpvStatus = InvoiceAddress.Create(client.Address, client.City, client.County) is null
-            ? InvoiceSpvStatus.NeedsData
-            : InvoiceSpvStatus.Pending;
+        // Pleacă și fără adresă: ce lipsește se completează cu liniuță în XML.
+        invoice.SpvStatus = InvoiceSpvStatus.Pending;
     }
 
     private static string? FirstOf(params string?[] values) =>

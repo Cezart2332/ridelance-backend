@@ -113,7 +113,7 @@ public enum InvoiceSpvStatus
     /// <summary>Nu trece prin noi (Oblio).</summary>
     None = 0,
 
-    /// <summary>Lipsește adresa clientului, pe care ANAF o cere.</summary>
+    /// <summary>Oprită fără adresa clientului, pe vremea când o ceream. Jobul o trece la trimis.</summary>
     NeedsData = 1,
 
     /// <summary>Gata de trimis.</summary>

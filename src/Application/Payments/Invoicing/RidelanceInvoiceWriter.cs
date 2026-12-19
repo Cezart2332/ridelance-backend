@@ -31,11 +31,11 @@ public sealed class RidelanceInvoiceWriter(
     public Task IssueForOrderAsync(Guid serviceOrderId, CancellationToken cancellationToken) =>
         RunAsync<IssuedInvoice?>(issuer => issuer.IssueForOrderAsync(serviceOrderId, cancellationToken));
 
-    public async Task<Result<IssuedInvoice>> StornoAsync(Guid invoiceId, CancellationToken cancellationToken)
+    public async Task<Result<IssuedInvoice>> StornoAsync(Guid invoiceId, long? amountBani, CancellationToken cancellationToken)
     {
         try
         {
-            return await RunAsync(issuer => issuer.StornoAsync(invoiceId, cancellationToken));
+            return await RunAsync(issuer => issuer.StornoAsync(invoiceId, amountBani, cancellationToken));
         }
         catch (DbUpdateException exception)
         {

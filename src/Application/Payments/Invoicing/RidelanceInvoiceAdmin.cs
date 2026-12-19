@@ -108,11 +108,6 @@ internal sealed class GetRidelanceInvoiceFileQueryHandler(
         }
 
         // Cel trimis, dacă a plecat; altfel cel care ar pleca.
-        if (invoice.SpvXml is null && InvoiceAddress.Create(invoice.ClientAddress, invoice.ClientCity, invoice.ClientCounty) is null)
-        {
-            return Result.Failure<InvoiceFile>(RidelanceInvoiceErrors.AddressIncomplete);
-        }
-
         string xml = invoice.SpvXml ?? InvoiceUbl.Build(options.Value, invoice, original);
         return new InvoiceFile(System.Text.Encoding.UTF8.GetBytes(xml), "application/xml", $"{name}.xml");
     }
@@ -211,13 +206,14 @@ internal sealed class SetRidelanceInvoiceAddressCommandHandler(RidelanceInvoiceD
         dispatcher.SetAddressAsync(command.InvoiceId, command.Address, command.City, command.County, cancellationToken);
 }
 
-public sealed record StornoRidelanceInvoiceCommand(Guid InvoiceId) : ICommand;
+/// <param name="AmountBani">Cât se stornează; <c>null</c> = tot ce a rămas.</param>
+public sealed record StornoRidelanceInvoiceCommand(Guid InvoiceId, long? AmountBani = null) : ICommand;
 
 internal sealed class StornoRidelanceInvoiceCommandHandler(RidelanceInvoiceWriter writer) : ICommandHandler<StornoRidelanceInvoiceCommand>
 {
     public async Task<Result> Handle(StornoRidelanceInvoiceCommand command, CancellationToken cancellationToken)
     {
-        Result<IssuedInvoice> storno = await writer.StornoAsync(command.InvoiceId, cancellationToken);
+        Result<IssuedInvoice> storno = await writer.StornoAsync(command.InvoiceId, command.AmountBani, cancellationToken);
         return storno.IsFailure ? Result.Failure(storno.Error) : Result.Success();
     }
 }

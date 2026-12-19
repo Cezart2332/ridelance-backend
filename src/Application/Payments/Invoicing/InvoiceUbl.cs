@@ -22,17 +22,17 @@ public static class InvoiceUbl
     private static readonly XNamespace Cac = "urn:oasis:names:specification:ubl:schema:xsd:CommonAggregateComponents-2";
     private static readonly XNamespace Cbc = "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2";
 
-    /// <param name="invoice">Factura; trebuie să aibă număr, dată și adresă completă.</param>
+    /// <param name="invoice">Factura; trebuie să aibă număr și dată.</param>
     /// <param name="original">Factura stornată, la un storno.</param>
     public static string Build(RidelanceInvoiceOptions seller, IssuedInvoice invoice, IssuedInvoice? original = null)
     {
         ArgumentNullException.ThrowIfNull(seller);
         ArgumentNullException.ThrowIfNull(invoice);
 
-        InvoiceAddress buyerAddress = InvoiceAddress.Create(invoice.ClientAddress, invoice.ClientCity, invoice.ClientCounty)
-            ?? throw new InvalidOperationException("Factura nu are adresa clientului.");
         InvoiceAddress sellerAddress = InvoiceAddress.Create(seller.Street, seller.City, seller.County)
             ?? throw new InvalidOperationException("Adresa firmei din configurare e incompletă.");
+        // Factura pleacă și fără adresa clientului.
+        var buyerAddress = InvoiceAddress.OrPlaceholder(invoice.ClientAddress, invoice.ClientCity, invoice.ClientCounty, sellerAddress.CountyCode);
         DateOnly issued = invoice.IssueDate ?? throw new InvalidOperationException("Factura nu are dată.");
 
         string total = Money(invoice.AmountBani);
