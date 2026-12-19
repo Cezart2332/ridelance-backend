@@ -56,6 +56,19 @@ internal sealed class AdminDiscountEndpoints : IEndpoint
         .HasPermission(Permissions.ManageDiscounts)
         .WithTags(Tags.Admin);
 
+        app.MapDelete("admin/discounts/{promotionCodeId}", async (
+            string promotionCodeId,
+            ICommandHandler<DeleteDiscountCodeCommand> handler,
+            CancellationToken cancellationToken) =>
+        {
+            Result result = await handler.Handle(new DeleteDiscountCodeCommand(promotionCodeId), cancellationToken);
+
+            return result.Match(Results.NoContent, CustomResults.Problem);
+        })
+        .RequireAuthorization()
+        .HasPermission(Permissions.ManageDiscounts)
+        .WithTags(Tags.Admin);
+
         app.MapPost("admin/discounts/{promotionCodeId}/active", async (
             string promotionCodeId,
             SetActiveRequest request,

@@ -6,7 +6,7 @@ using SharedKernel;
 namespace Application.Admin.Discounts;
 
 /// <summary>
-/// Enables or disables an existing discount code. Stripe codes cannot be deleted.
+/// Oprește sau repornește un cod de reducere. Ștergerea e separată: <see cref="DeleteDiscountCodeCommand"/>.
 /// </summary>
 public sealed record SetDiscountCodeActiveCommand(string PromotionCodeId, bool Active)
     : ICommand<DiscountCode>;

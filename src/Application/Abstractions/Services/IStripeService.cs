@@ -144,18 +144,28 @@ public interface IStripeService
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Lists the discount codes of the configured account, newest first.
+    /// Codurile de reducere din cont, cele noi întâi. Fără cele șterse și fără cele folosite complet,
+    /// pe care le șterge jobul.
     /// </summary>
     Task<IReadOnlyList<DiscountCode>> ListDiscountCodesAsync(
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// Enables or disables a discount code. Stripe codes cannot be deleted, only deactivated.
+    /// Enables or disables a discount code.
     /// </summary>
     Task<DiscountCode> SetDiscountCodeActiveAsync(
         string promotionCodeId,
         bool active,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Șterge definitiv un cod de reducere. Cine are deja reducerea pe abonament o păstrează; codul nu
+    /// se mai poate folosi și nici recupera. Același text se poate da apoi unui cod nou.
+    /// </summary>
+    Task DeleteDiscountCodeAsync(string promotionCodeId, CancellationToken cancellationToken = default);
+
+    /// <summary>Șterge codurile care și-au atins numărul maxim de utilizări. Întoarce câte a șters.</summary>
+    Task<int> DeleteUsedUpDiscountCodesAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Constructs a validated Stripe webhook event from the raw payload.

@@ -640,15 +640,94 @@ internal sealed class StripeService : IStripeService
     public async Task<IReadOnlyList<DiscountCode>> ListDiscountCodesAsync(
         CancellationToken cancellationToken = default)
     {
-        StripeList<PromotionCode> codes = await new PromotionCodeService().ListAsync(
-            new PromotionCodeListOptions
+        // Toate paginile: codurile șterse rămân la Stripe ca istoric și ar împinge afară unele folosite.
+        var visible = new List<DiscountCode>();
+        var options = new PromotionCodeListOptions { Limit = 100, Expand = ["data.promotion.coupon"] };
+        await foreach (PromotionCode code in new PromotionCodeService().ListAutoPagingAsync(options, cancellationToken: cancellationToken))
+        {
+            if (!IsDeleted(code) && !IsUsedUp(code))
             {
-                Limit = 100,
-                Expand = ["data.promotion.coupon"],
-            },
+                visible.Add(ToDiscountCode(code, code.Promotion?.Coupon));
+            }
+        }
+
+        return visible;
+    }
+
+    /// <summary>
+    /// Stripe nu șterge codul, doar cuponul din spatele lui; codul rămâne arhivat. Semnul ăsta îl scoate
+    /// din lista noastră.
+    /// </summary>
+    private const string DeletedMark = "ridelance_deleted";
+
+    /// <summary>Cupoanele noastre fixe (avansul, BCR): nu țin de un cod și nu se șterg.</summary>
+    private const string OwnCouponPrefix = "ridelance";
+
+    private static bool IsDeleted(PromotionCode code) => code.Metadata?.ContainsKey(DeletedMark) == true;
+
+    private static bool IsUsedUp(PromotionCode code) => code.MaxRedemptions is { } max && code.TimesRedeemed >= max;
+
+    public async Task DeleteDiscountCodeAsync(string promotionCodeId, CancellationToken cancellationToken = default)
+    {
+        // Întâi oprit și ascuns: dacă pasul următor cade, codul tot nu se mai poate folosi.
+        var codes = new PromotionCodeService();
+        PromotionCode code = await codes.UpdateAsync(
+            promotionCodeId,
+            new PromotionCodeUpdateOptions { Active = false, Metadata = new Dictionary<string, string> { [DeletedMark] = "true" } },
             cancellationToken: cancellationToken);
 
-        return [.. codes.Data.Select(promotionCode => ToDiscountCode(promotionCode, promotionCode.Promotion?.Coupon))];
+        string? couponId = code.Promotion?.CouponId;
+        if (couponId is null || couponId.StartsWith(OwnCouponPrefix, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        // Un cupon făcut în Stripe poate avea mai multe coduri: ștergerea lui le-ar opri pe toate.
+        StripeList<PromotionCode> siblings = await codes.ListAsync(
+            new PromotionCodeListOptions { Coupon = couponId, Limit = 100 },
+            cancellationToken: cancellationToken);
+        if (siblings.Data.Any(other => other.Id != promotionCodeId && !IsDeleted(other)))
+        {
+            return;
+        }
+
+        try
+        {
+            await new CouponService().DeleteAsync(couponId, cancellationToken: cancellationToken);
+        }
+        catch (StripeException ex) when (ex.HttpStatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            // Deja șters.
+        }
+    }
+
+    public async Task<int> DeleteUsedUpDiscountCodesAsync(CancellationToken cancellationToken = default)
+    {
+        var usedUp = new List<PromotionCode>();
+        await foreach (PromotionCode code in new PromotionCodeService().ListAutoPagingAsync(new PromotionCodeListOptions { Limit = 100 }, cancellationToken: cancellationToken))
+        {
+            if (!IsDeleted(code) && IsUsedUp(code))
+            {
+                usedUp.Add(code);
+            }
+        }
+
+        int deleted = 0;
+        foreach (PromotionCode code in usedUp)
+        {
+            try
+            {
+                await DeleteDiscountCodeAsync(code.Id, cancellationToken);
+                deleted++;
+            }
+            catch (StripeException ex)
+            {
+                // Unul căzut nu le ține pe loc pe celelalte; se reia la rularea următoare.
+                _logger.LogWarning(ex, "Codul de reducere {Code}, folosit complet, nu s-a putut șterge.", code.Code);
+            }
+        }
+
+        return deleted;
     }
 
     public async Task<DiscountCode> SetDiscountCodeActiveAsync(

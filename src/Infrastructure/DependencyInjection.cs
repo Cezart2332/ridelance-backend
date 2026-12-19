@@ -245,6 +245,7 @@ public static class DependencyInjection
             options.BackgroundServiceExceptionBehavior = Microsoft.Extensions.Hosting.BackgroundServiceExceptionBehavior.Ignore);
         services.AddHostedService<BoltSyncJob>();
         services.AddHostedService<SubscriptionPaymentRetryJob>();
+        services.AddHostedService<UsedUpDiscountCodesJob>();
         // Prospețimea scorului nu are eveniment care s-o declanșeze — doar trecerea timpului.
         services.AddHostedService<ListingFreshnessScoreJob>();
         services.AddHostedService<BankSyncJob>();
