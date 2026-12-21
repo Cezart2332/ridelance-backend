@@ -188,6 +188,13 @@ public sealed class PostgresQueryTranslationTests
         (await new Application.Accounting.Ledger.PlatformLedgerSource(db).ImportAsync(context, CancellationToken.None)).Created.ShouldBe(0);
         (await new Application.Accounting.Ledger.ListLedgerQueryHandler(db)
             .Handle(new Application.Accounting.Ledger.ListLedgerQuery(pfaId, null, null, null, null, null), CancellationToken.None)).IsFailure.ShouldBeTrue();
+        foreach (Application.Accounting.Ledger.LedgerView view in Enum.GetValues<Application.Accounting.Ledger.LedgerView>())
+        {
+            (await db.LedgerEntries.Where(Application.Accounting.Ledger.LedgerViews.Of(view)).CountAsync(CancellationToken.None)).ShouldBeGreaterThanOrEqualTo(0);
+        }
+
+        (await new Application.Accounting.Ledger.ListOpenExpenseDocumentsQueryHandler(db)
+            .Handle(new Application.Accounting.Ledger.ListOpenExpenseDocumentsQuery(pfaId), CancellationToken.None)).IsFailure.ShouldBeTrue();
         (await Application.Accounting.Ledger.LedgerSupport.DtosAsync(
             db.LedgerEntries.Where(Application.Accounting.Ledger.LedgerSupport.UndocumentedBankExpense(pfaId)).Where(e => e.Amount >= -300.01m && e.Amount <= -299.99m),
             CancellationToken.None)).ShouldBeEmpty();

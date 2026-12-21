@@ -28,6 +28,7 @@ internal sealed class LedgerEndpoints : IEndpoint
             string? status,
             string? type,
             string? source,
+            string? view,
             int? page,
             int? pageSize,
             IQueryHandler<ListLedgerQuery, Paged<LedgerEntryDto>> handler,
@@ -35,13 +36,14 @@ internal sealed class LedgerEndpoints : IEndpoint
         {
             if (!TryParse(status, out LedgerEntryStatus? parsedStatus) ||
                 !TryParse(type, out LedgerTransactionType? parsedType) ||
-                !TryParse(source, out LedgerSource? parsedSource))
+                !TryParse(source, out LedgerSource? parsedSource) ||
+                !TryParse(view, out LedgerView? parsedView))
             {
                 return Results.Problem(title: "Accounting.InvalidFilter", detail: "Filtrul nu are o valoare validă.", statusCode: StatusCodes.Status400BadRequest);
             }
 
             Result<Paged<LedgerEntryDto>> result = await handler.Handle(
-                new ListLedgerQuery(pfaId, from, to, parsedStatus, parsedType, parsedSource, page ?? 1, pageSize ?? 25), cancellationToken);
+                new ListLedgerQuery(pfaId, from, to, parsedStatus, parsedType, parsedSource, page ?? 1, pageSize ?? 25, parsedView), cancellationToken);
             return result.Match(Results.Ok, CustomResults.Problem);
         });
 
@@ -101,6 +103,13 @@ internal sealed class LedgerEndpoints : IEndpoint
             return result.Match(Results.Ok, CustomResults.Problem);
         })
         .DisableAntiforgery();
+
+        // Documentele fără plată și facturile cu rest de plată, din care se asociază cheltuielile.
+        group.MapGet("pfas/{pfaId:guid}/expense-documents/open", async (
+            Guid pfaId,
+            IQueryHandler<ListOpenExpenseDocumentsQuery, IReadOnlyList<OpenExpenseDocumentDto>> handler,
+            CancellationToken cancellationToken) =>
+            (await handler.Handle(new ListOpenExpenseDocumentsQuery(pfaId), cancellationToken)).Match(Results.Ok, CustomResults.Problem));
 
         // R30–R35: cum a fost plătit bonul (bancă / numerar / card neconectat) și partea personală.
         group.MapPost("pfas/{pfaId:guid}/expense-documents/{id:guid}/confirm", async (

@@ -282,6 +282,22 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
                 return editable;
             }
         }
+        else if (bankId is { } cashId)
+        {
+            // Plata în numerar adăugată de mână, fără document: bonul îi devine justificativ, nu a doua plată.
+            entry = await db.LedgerEntries.SingleOrDefaultAsync(e => e.Id == cashId && e.PfaRegistrationId == expense.PfaRegistrationId, cancellationToken);
+            if (entry == null || entry.Source != LedgerSource.Manual || entry.BankTransactionId != null || entry.Amount != -expense.AmountRon ||
+                entry.Date != paidOn || entry.TransactionType != LedgerTransactionType.Expense || entry.SourceDocumentId != null || entry.EFacturaMessageId != null)
+            {
+                return Result.Failure(Error.Problem("Expense.CashMismatch", "Plata aleasă nu are suma și data documentului sau are deja un justificativ."));
+            }
+
+            Result editable = await UpdateLedgerEntryCommandHandler.EnsureEditableAsync(db, entry, cancellationToken);
+            if (editable.IsFailure)
+            {
+                return editable;
+            }
+        }
         else
         {
             entry = LedgerSupport.New(expense.PfaRegistrationId, paidOn.Value, LedgerSource.Upload, $"expense:{expense.Id:N}",

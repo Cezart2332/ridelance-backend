@@ -37,7 +37,7 @@ internal static class LedgerErrors
         Error.Problem("Accounting.LedgerInvariant", string.Join(" ", violations));
 }
 
-/// <summary><c>GET /accounting/pfas/{pfaId}/ledger?from&amp;to&amp;status&amp;type&amp;source&amp;page&amp;pageSize</c></summary>
+/// <summary><c>GET /accounting/pfas/{pfaId}/ledger?from&amp;to&amp;status&amp;type&amp;source&amp;view&amp;page&amp;pageSize</c></summary>
 public sealed record ListLedgerQuery(
     Guid PfaId,
     DateOnly? From,
@@ -46,7 +46,8 @@ public sealed record ListLedgerQuery(
     LedgerTransactionType? Type,
     LedgerSource? Source,
     int Page = 1,
-    int PageSize = 25) : IQuery<Paged<LedgerEntryDto>>;
+    int PageSize = 25,
+    LedgerView? View = null) : IQuery<Paged<LedgerEntryDto>>;
 
 internal sealed class ListLedgerQueryHandler(IApplicationDbContext db) : IQueryHandler<ListLedgerQuery, Paged<LedgerEntryDto>>
 {
@@ -83,6 +84,11 @@ internal sealed class ListLedgerQueryHandler(IApplicationDbContext db) : IQueryH
         if (query.Source is { } source)
         {
             entries = entries.Where(e => e.Source == source);
+        }
+
+        if (query.View is { } view)
+        {
+            entries = entries.Where(LedgerViews.Of(view));
         }
 
         int total = await entries.CountAsync(cancellationToken);
