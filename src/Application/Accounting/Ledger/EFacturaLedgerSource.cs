@@ -74,7 +74,7 @@ internal sealed class EFacturaLedgerSource(IApplicationDbContext db) : ILedgerSo
         }
         DateOnly earliest = invoices.Min(i => i.IssueDate!.Value);
         List<LedgerEntry> payments = await InvoiceMatching.OpenPayments(db.LedgerEntries, context.PfaId)
-            .Where(e => e.Date >= earliest)
+            .Where(e => e.Date >= earliest.AddDays(-InvoiceMatching.EarlyDays))
             .ToListAsync(cancellationToken);
         payments.RemoveAll(p => context.ClosedPeriods.Contains(p.AccountingPeriod));
         Dictionary<Guid, string> ibans = await InvoiceMatching.PayeeIbansAsync(db, payments, cancellationToken);
@@ -85,7 +85,6 @@ internal sealed class EFacturaLedgerSource(IApplicationDbContext db) : ILedgerSo
         foreach (InvoiceCandidate link in matches.Links)
         {
             InvoiceMatching.Link(link.Invoice, link.Payment, link.Partial);
-            InvoiceCategories.Fill(link.Payment, link.Invoice, context.Rules);
             DeductibilityService.Resolve(link.Payment, context.Rules);
             updated++;
         }

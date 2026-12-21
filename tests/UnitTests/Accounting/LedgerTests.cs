@@ -56,6 +56,7 @@ public sealed partial class LedgerTests : IDisposable
             Category("FUEL", vehicle: true, DeductibilityType.Percent100, "OMV|PETROM"),
             Category("CAR_SERVICE", vehicle: true, DeductibilityType.Percent100, "SERVICE"),
             Category("CAR_RENTAL", vehicle: true, DeductibilityType.Percent100, null),
+            Category("CASH_REGISTER", vehicle: false, DeductibilityType.Percent100, "DATECS|TREMOL"),
             Category("ACCOUNTING", vehicle: false, DeductibilityType.Percent100, null),
             Category("PHONE", vehicle: false, DeductibilityType.Percent100, "ORANGE"),
             Category("DEPRECIATION", vehicle: true, DeductibilityType.SpecialRule, null),

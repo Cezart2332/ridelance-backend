@@ -51,7 +51,7 @@ internal sealed class RunLedgerImportCommandHandler(
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        // Restul o iau de pe factura din SPV, din articolele ei (de ex. chiria mașinii).
+        // Ce s-a cumpărat scrie pe factura din SPV: categoria ei bate ghicitul după numele comerciantului.
         if (await InvoiceCategories.ApplyAsync(db, context.PfaId, context.Rules, cancellationToken) > 0)
         {
             await db.SaveChangesAsync(cancellationToken);

@@ -103,23 +103,83 @@ internal static class InvoiceMatching
                 continue;
             }
 
-            foreach (LedgerEntry payment in open.Where(p => p.Date >= invoice.IssueDate!.Value))
+            foreach (LedgerEntry payment in open)
             {
                 decimal paid = Math.Abs(payment.Amount);
-                if (paid > due)
+                int days = payment.Date.DayNumber - invoice.IssueDate!.Value.DayNumber;
+                // La plata cu cardul, factura poate veni după câteva zile; tranșa e mereu după factură.
+                if (paid > due || days < (paid == due ? -EarlyDays : 0))
                 {
                     continue;
                 }
 
                 string? iban = payment.BankTransactionId is { } id ? payeeIbans.GetValueOrDefault(id) : null;
-                if (MentionsNumber(payment, invoice.InvoiceNumber) || SameSupplier(payment, iban, invoice))
+                if (MentionsNumber(payment, invoice.InvoiceNumber) || SameSupplier(payment, iban, invoice) ||
+                    paid == due && days <= SimilarNameDays && SimilarSupplier(payment, invoice))
                 {
                     candidates.Add(new InvoiceCandidate(invoice, payment, paid < due));
                 }
             }
         }
 
+        candidates.AddRange(ByAmount(invoices, open, candidates));
         return candidates;
+    }
+
+    /// <summary>Cu câte zile înaintea facturii poate fi plata cu aceeași sumă.</summary>
+    internal const int EarlyDays = 3;
+
+    /// <summary>Cât de departe mai contează un nume doar asemănător, la aceeași sumă.</summary>
+    private const int SimilarNameDays = 30;
+
+    /// <summary>
+    /// POS-ul poate avea alt nume decât firma de pe factură. O sumă cu bani (318,84), plătită în cel mult trei
+    /// zile, cu o singură factură și o singură plată de atât, e aceeași: întâmplarea nu dă bani la bani. Un
+    /// comerciant cunoscut (OMV, LIDL) nu se leagă de factura altcuiva.
+    /// </summary>
+    private static List<InvoiceCandidate> ByAmount(IEnumerable<EFacturaMessage> invoices, List<LedgerEntry> payments, List<InvoiceCandidate> named)
+    {
+        List<InvoiceCandidate> same = [.. invoices
+            .Where(i => i.PaidAmount == 0 && named.TrueForAll(c => c.Invoice.Id != i.Id) && i.TotalAmount!.Value % 1 != 0)
+            .SelectMany(i => payments
+                .Where(p => Math.Abs(p.Amount) == i.TotalAmount!.Value &&
+                            p.Date.DayNumber - i.IssueDate!.Value.DayNumber is >= 0 and <= 3 &&
+                            named.TrueForAll(c => c.Payment.Id != p.Id) &&
+                            (p.Counterparty is not { Length: >= 3 } merchant || CardMerchants.Resolve(merchant) is null))
+                .Select(p => new InvoiceCandidate(i, p, false)))];
+        return [.. same.Where(c => same.Count(o => o.Invoice.Id == c.Invoice.Id) == 1 && same.Count(o => o.Payment.Id == c.Payment.Id) == 1)];
+    }
+
+    /// <summary>Cuvintele care spun ce e firma, nu care e: singure nu fac doi comercianți să fie același.</summary>
+    private static readonly HashSet<string> Generic = new(StringComparer.Ordinal)
+    {
+        "SC", "COM", "EXIM", "IMPEX", "IMPORT", "EXPORT", "GROUP", "GRUP", "ROMANIA", "RO", "AUTO", "SERVICE", "SERVICII", "SERVICES", "MAGAZIN",
+        "SHOP", "MARKET", "FARMACIA", "RESTAURANT", "HOTEL", "STATIE", "STATIA", "BENZINARIA", "PARCARE", "INVEST", "TRADING", "DISTRIBUTIE", "TRANS",
+    };
+
+    private static List<string> OwnWords(string? name) =>
+        [.. CounterpartyRules.NormalizeMerchant(name).Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(word => word.Length >= 3 && !Generic.Contains(word))];
+
+    /// <summary>
+    /// Nume scurtat de POS: „MJD PRESTIGE T.MAG” și „M.J.D. PRESTIGE EXIM SRL” încep cu același cuvânt
+    /// propriu. Se folosește doar la aceeași sumă.
+    /// </summary>
+    private static bool SimilarSupplier(LedgerEntry payment, EFacturaMessage invoice)
+    {
+        List<string> supplier = OwnWords(invoice.SupplierName);
+        List<string> paid = OwnWords(PayeeOf(payment));
+        return supplier.Count > 0 && paid.Count > 0 && supplier[0] == paid[0];
+    }
+
+    /// <summary>Beneficiarul plății; la card, comerciantul din detaliile băncii.</summary>
+    private static string? PayeeOf(LedgerEntry payment) =>
+        string.IsNullOrWhiteSpace(payment.Counterparty) ? CardMerchants.FromDetails(payment.Description) : payment.Counterparty;
+
+    /// <summary>Numele fără forme juridice și fără „S.C.” din față.</summary>
+    private static string SupplierName(string? name)
+    {
+        string normalized = CounterpartyRules.NormalizeMerchant(name);
+        return normalized.StartsWith("SC ", StringComparison.Ordinal) ? normalized[3..] : normalized;
     }
 
     public static InvoiceMatches Resolve(IReadOnlyList<InvoiceCandidate> candidates)
@@ -192,7 +252,7 @@ internal static class InvoiceMatching
     private static int Distance(InvoiceCandidate candidate) =>
         MentionsNumber(candidate.Payment, candidate.Invoice.InvoiceNumber)
             ? -1
-            : candidate.Payment.Date.DayNumber - candidate.Invoice.IssueDate!.Value.DayNumber;
+            : Math.Abs(candidate.Payment.Date.DayNumber - candidate.Invoice.IssueDate!.Value.DayNumber);
 
     /// <summary>R04 / R04b: plata devine „plata facturii”, factura își actualizează suma plătită.</summary>
     public static void Link(EFacturaMessage invoice, LedgerEntry payment, bool partial)
@@ -228,8 +288,8 @@ internal static class InvoiceMatching
             return true;
         }
 
-        string supplier = CounterpartyRules.NormalizeMerchant(invoice.SupplierName);
-        string counterparty = CounterpartyRules.NormalizeMerchant(payment.Counterparty);
+        string supplier = SupplierName(invoice.SupplierName);
+        string counterparty = SupplierName(PayeeOf(payment));
         return supplier.Length >= 3 && counterparty.Length >= 3 &&
                (supplier.Contains(counterparty, StringComparison.Ordinal) || counterparty.Contains(supplier, StringComparison.Ordinal));
     }

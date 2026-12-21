@@ -365,14 +365,14 @@ internal sealed class AnafEFacturaService(
             downloaded++;
         }
 
-        await RereadStaleAsync(pfaId, cancellationToken);
+        int reread = await RereadStaleAsync(pfaId, cancellationToken);
 
         link.LastSyncAtUtc = now;
         link.LastError = null;
         await db.SaveChangesAsync(cancellationToken);
 
         // Facturi noi: se leagă acum de plățile deja în bancă.
-        if (added > 0 || downloaded > 0)
+        if (added > 0 || downloaded > 0 || reread > 0)
         {
             refresh?.Request(pfaId);
         }

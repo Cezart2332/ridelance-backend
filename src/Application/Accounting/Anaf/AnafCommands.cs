@@ -225,9 +225,13 @@ internal sealed class GetEFacturaFileQueryHandler(AnafEFacturaService service) :
 /// </summary>
 public sealed record RunEFacturaSyncPassCommand : ICommand<int>;
 
-internal sealed class RunEFacturaSyncPassCommandHandler(IApplicationDbContext db, AnafEFacturaService service, ILogger<RunEFacturaSyncPassCommandHandler> logger)
+internal sealed class RunEFacturaSyncPassCommandHandler(
+    IApplicationDbContext db, AnafEFacturaService service, Ledger.InvoiceReader reader, Abstractions.Services.ILedgerRefresh refresh, ILogger<RunEFacturaSyncPassCommandHandler> logger)
     : ICommandHandler<RunEFacturaSyncPassCommand, int>
 {
+    /// <summary>Câte facturi citește AI-ul la un pas; istoricul se termină în câteva ore, fără vârf de cost.</summary>
+    private const int ReadPerPass = 60;
+
     private static readonly TimeSpan MinTimeBetweenSyncs = TimeSpan.FromHours(12);
 
     public async Task<Result<int>> Handle(RunEFacturaSyncPassCommand command, CancellationToken cancellationToken)
@@ -236,6 +240,12 @@ internal sealed class RunEFacturaSyncPassCommandHandler(IApplicationDbContext db
         if (reread > 0)
         {
             logger.LogInformation("e-Factura: {Count} facturi recitite din arhivă.", reread);
+        }
+
+        // Ce s-a cumpărat, citit de AI: reimportul pune apoi categoria pe plățile acelor clienți.
+        foreach (Guid read in await reader.ReadPendingAsync(null, ReadPerPass, cancellationToken))
+        {
+            refresh.Request(read);
         }
 
         if (!service.IsConfigured || await service.ActiveConnectionAsync(cancellationToken) is not { Status: AnafConnectionStatus.Active })

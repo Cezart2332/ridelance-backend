@@ -4,7 +4,7 @@ namespace Application.Accounting.Ledger;
 
 /// <summary>
 /// Comerciantul unei plăți cu cardul, scos din detaliile băncii când extrasul n-are contrapartidă.
-/// BCR scrie „… Locatie &lt;terminal&gt; RO &lt;comerciant&gt;”, cu numele tăiat după câteva litere
+/// BCR scrie „… Locatie: &lt;terminal&gt; RO &lt;comerciant&gt; &lt;oraș&gt;. Data_Ora: …” (cu sau fără „:”), cu numele tăiat după câteva litere
 /// („RO LUKO”, „RO MCD”). Numele tăiat se completează doar dintr-un dicționar de comercianți cunoscuți,
 /// când începutul e al unuia singur; altfel rămâne cum e scris. La celelalte bănci (BT, ING, Raiffeisen,
 /// Revolut) formatul detaliilor diferă, deci nu se ghicește o structură: se caută în text numele întregi
@@ -15,8 +15,13 @@ public static class CardMerchants
     private static readonly TimeSpan Timeout = TimeSpan.FromMilliseconds(200);
 
     private static readonly Regex Location = new(
-        @"\bLocatie\s+(?:.*?\s)??\bRO\s+(?<merchant>[A-Z0-9][A-Z0-9 .&'\-]*?)\s*(?:$|[,;]|\bData\b)",
+        @"\bLocatie:?\s+(?:.*?\s)??\bRO\s+(?<merchant>[A-Z0-9][A-Z0-9 .&'\-]*?)\s*(?:$|[,;]|\.?\s*\bData(?:\b|_))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Timeout);
+
+    /// <summary>Orașul scris de bancă după nume („ZEUS SERVICE SRL BUCURESTI”) nu e parte din nume.</summary>
+    private static readonly Regex City = new(
+        @"\s+(?:BUCURESTI|BUCHAREST|SECTOR ?[1-6]|ILFOV|VOLUNTARI|OTOPENI|MAGURELE|BRAGADIRU|POPESTI[ \-]LEORDENI|CHIAJNA|PANTELIMON|CLUJ(?:[ \-]NAPOCA)?|TIMISOARA|IASI|CONSTANTA|BRASOV|PLOIESTI|PITESTI|CRAIOVA|GALATI|ORADEA|SIBIU|ARAD|BACAU|BUZAU|SUCEAVA|GIURGIU|TARGOVISTE)$",
+        RegexOptions.CultureInvariant, Timeout);
 
     /// <summary>Numele întregi, cu prescurtările pe care le folosesc băncile.</summary>
     private static readonly (string Name, string[] Prefixes)[] Known =
@@ -105,6 +110,11 @@ public static class CardMerchants
         if (written.Length < 3)
         {
             return null;
+        }
+
+        if (City.Replace(written, string.Empty) is { Length: >= 3 } name)
+        {
+            written = name.TrimEnd('.', ' ');
         }
 
         return Resolve(written) ?? written;

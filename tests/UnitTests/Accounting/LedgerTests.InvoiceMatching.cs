@@ -150,7 +150,7 @@ public sealed partial class LedgerTests
         LedgerEntry rentPayment = await _db.LedgerEntries.SingleAsync(e => e.EFacturaMessageId == rent.Id);
         LedgerEntry chosen = await _db.LedgerEntries.SingleAsync(e => e.EFacturaMessageId == other.Id);
         rentPayment.Category.ShouldBeNull();
-        chosen.Category = "PHONE";
+        (await Update(chosen.Id, """{"category":"PHONE"}""", "Abonament")).IsSuccess.ShouldBeTrue();
         rent.ItemsText = other.ItemsText = "Inchiriere autoturism";
         await _db.SaveChangesAsync();
 

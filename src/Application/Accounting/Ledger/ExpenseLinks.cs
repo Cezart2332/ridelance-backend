@@ -66,6 +66,7 @@ public enum OpenDocumentKind
 /// <param name="Id">Id-ul bonului (<c>expense-documents</c>), respectiv al mesajului e-Factura.</param>
 /// <param name="SourceId">Fișierul de deschis: documentul, respectiv mesajul e-Factura.</param>
 /// <param name="Amount">Totalul bonului sau restul de plată al facturii; lipsă = necitit.</param>
+/// <param name="Summary">Ce s-a cumpărat, de pe factura din SPV.</param>
 public sealed record OpenExpenseDocumentDto(
     OpenDocumentKind Kind,
     Guid Id,
@@ -73,7 +74,8 @@ public sealed record OpenExpenseDocumentDto(
     DateOnly? Date,
     string? Number,
     string? Supplier,
-    decimal? Amount);
+    decimal? Amount,
+    string? Summary = null);
 
 /// <summary><c>GET /accounting/pfas/{pfaId}/expense-documents/open</c></summary>
 public sealed record ListOpenExpenseDocumentsQuery(Guid PfaId) : IQuery<IReadOnlyList<OpenExpenseDocumentDto>>;
@@ -96,7 +98,7 @@ internal sealed class ListOpenExpenseDocumentsQueryHandler(IApplicationDbContext
             .Where(d => d.PfaRegistrationId == query.PfaId && d.LedgerEntryId == null &&
                         !db.DeductibleExpenses.Any(e => e.DocumentId == d.DocumentId) &&
                         !db.Documents.Any(f => f.Id == d.DocumentId && f.Status == DocumentStatus.Rejected))
-            .Select(d => new OpenExpenseDocumentDto(OpenDocumentKind.Document, d.Id, d.DocumentId, d.Date, d.Number, d.Merchant, d.Total))
+            .Select(d => new OpenExpenseDocumentDto(OpenDocumentKind.Document, d.Id, d.DocumentId, d.Date, d.Number, d.Merchant, d.Total, null))
             .ToListAsync(cancellationToken);
         List<EFacturaMessage> invoices = await InvoiceMatching.OpenInvoicesAsync(db, query.PfaId, cancellationToken, tracking: false);
 
@@ -104,7 +106,7 @@ internal sealed class ListOpenExpenseDocumentsQueryHandler(IApplicationDbContext
         [
             .. documents
                 .Concat(invoices.Select(i => new OpenExpenseDocumentDto(
-                    OpenDocumentKind.EFactura, i.Id, i.Id, i.IssueDate, i.InvoiceNumber, i.SupplierName, i.TotalAmount - i.PaidAmount)))
+                    OpenDocumentKind.EFactura, i.Id, i.Id, i.IssueDate, i.InvoiceNumber, i.SupplierName, i.TotalAmount - i.PaidAmount, i.ExpenseSummary ?? i.ItemsText)))
                 .OrderByDescending(d => d.Date ?? DateOnly.MaxValue),
         ];
         return Result.Success(open);

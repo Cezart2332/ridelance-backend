@@ -150,7 +150,20 @@ internal static class LedgerSupport
         Registers.RjipSources? sources = db is null
             ? null
             : await Registers.RjipSources.LoadAsync(db, rows.Select(row => new Registers.RegisterEntry(row.Entry, row.Entry.Amount, row.Entry.DeductibleAmount, null)), cancellationToken);
-        return [.. rows.Select(row => Dto(row.Entry, row.RowVersion, sources))];
+        List<Guid> invoiceIds = [.. rows.Select(row => row.Entry.EFacturaMessageId).OfType<Guid>().Distinct()];
+        if (db is null || invoiceIds.Count == 0)
+        {
+            return [.. rows.Select(row => Dto(row.Entry, row.RowVersion, sources))];
+        }
+
+        // Ce s-a cumpărat, de pe factura din SPV.
+        var invoices = await db.EFacturaMessages.AsNoTracking()
+            .Where(m => invoiceIds.Contains(m.Id))
+            .Select(m => new { m.Id, Summary = m.ExpenseSummary ?? m.ItemsText, m.SupplierActivity })
+            .ToDictionaryAsync(m => m.Id, cancellationToken);
+        return [.. rows.Select(row => row.Entry.EFacturaMessageId is { } id && invoices.TryGetValue(id, out var invoice)
+            ? Dto(row.Entry, row.RowVersion, sources) with { InvoiceSummary = invoice.Summary, SupplierActivity = invoice.SupplierActivity }
+            : Dto(row.Entry, row.RowVersion, sources))];
     }
 
     public static async Task<LedgerEntryDto> DtoAsync(IApplicationDbContext db, Guid id, CancellationToken cancellationToken) =>

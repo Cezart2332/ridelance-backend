@@ -441,7 +441,9 @@ public sealed record LedgerEntryDto(
     string? DocumentRef = null,
     Registers.RegisterExceptionKind? Exception = null,
     BankClassification? ProposedClassification = null,
-    decimal? RefDeductibleAmount = null);
+    decimal? RefDeductibleAmount = null,
+    string? InvoiceSummary = null,
+    string? SupplierActivity = null);
 
 /// <summary>Câmpurile trimise sunt doar cele schimbate; <c>Reason</c> e obligatoriu.</summary>
 public sealed record UpdateLedgerEntryRequest(JsonElement Fields, string Reason);

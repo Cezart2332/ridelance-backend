@@ -165,6 +165,18 @@ public sealed class EFacturaMessage : Entity, IAccountingRecord
     /// <summary>Numele și descrierile articolelor, ca text: din ele se recunoaște categoria cheltuielii.</summary>
     public string? ItemsText { get; set; }
 
+    /// <summary>Ce s-a cumpărat, pe scurt, citit de AI din articole („Înlocuire antigel, curățare sistem de răcire”).</summary>
+    public string? ExpenseSummary { get; set; }
+
+    /// <summary>Cu ce se ocupă furnizorul („Service auto”), din articole și din codul lui CAEN.</summary>
+    public string? SupplierActivity { get; set; }
+
+    /// <summary>Categoria propusă de AI, dintre cele din regulile fiscale. Procentul îl dau regulile, nu AI-ul.</summary>
+    public string? ExpenseCategory { get; set; }
+    public double? ExpenseConfidence { get; set; }
+    public DateTime? ExpenseReadAtUtc { get; set; }
+    public int ExpenseReadAttempts { get; set; }
+
     /// <summary>Cât era deja plătit la emitere (<c>PrepaidAmount</c>): la cursele plătite în aplicație, tot totalul.</summary>
     public decimal? PrepaidAmount { get; set; }
 

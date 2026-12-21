@@ -79,6 +79,7 @@ internal sealed class LedgerRefreshQueue(IServiceScopeFactory scopeFactory, ILog
             try
             {
                 using IServiceScope scope = scopeFactory.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<ICommandHandler<ReadInvoicesCommand, int>>().Handle(new ReadInvoicesCommand(pfaId), stoppingToken);
                 Result<IReadOnlyList<LedgerImportResult>> result = await scope.ServiceProvider
                     .GetRequiredService<ICommandHandler<RunLedgerImportCommand, IReadOnlyList<LedgerImportResult>>>()
                     .Handle(new RunLedgerImportCommand(pfaId), stoppingToken);

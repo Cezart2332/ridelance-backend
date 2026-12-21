@@ -415,7 +415,7 @@ internal sealed class LinkPaymentToInvoiceCommandHandler(IApplicationDbContext d
         var before = new { entry.EFacturaMessageId, entry.ReconciliationStatus, entry.Description };
         InvoiceMatching.Link(invoice, entry, paid < due);
         LedgerRules rules = await LedgerSupport.RulesAsync(db, entry.PfaRegistrationId, cancellationToken);
-        InvoiceCategories.Fill(entry, invoice, rules);
+        await InvoiceCategories.ApplyToAsync(db, [entry], rules, cancellationToken);
         DeductibilityService.Resolve(entry, rules);
         AccountingAudit.Record(db, entry.PfaRegistrationId, nameof(LedgerEntry), entry.Id, "LINK_INVOICE", before,
             new { entry.EFacturaMessageId, entry.ReconciliationStatus, entry.Description }, "Factura aleasă de admin.", userContext.UserId);

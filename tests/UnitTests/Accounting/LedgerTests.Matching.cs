@@ -127,6 +127,8 @@ public sealed partial class LedgerTests
     [InlineData("Tranzactie comerciant - Tranz Nr card XXXXXX1401, Suma platita 163.49 RON. Comision 0 RON. Locatie 12345678 RO LUKO", "LUKOIL")]
     [InlineData("Tranzactie comerciant. Locatie BUCURESTI 4421 RO MCD", "MCDONALDS")]
     [InlineData("Tranzactie comerciant. Locatie 991 RO FARMACIA TEI", "FARMACIA TEI")]
+    [InlineData("Tranzactie comerciant - Tranz: Nr card 510161XXXXXX0887, Ref 905070980623, Suma platita 440 RON. Comision: 0 RON. Locatie: 30150131 RO ZEUS SERVICE SRL BUCURESTI. Data_Ora: 09-12-2026 10:23:07", "ZEUS SERVICE SRL")]
+    [InlineData("Tranzactie comerciant - Tranz: Nr card 510161XXXXXX0887, Ref 904987244279, Suma platita 1034.97 RON. Comision: 0 RON. Locatie: 206FF102 RO MJD PRESTIGE T.MAG BUCURESTI. Data_Ora: 03-12-2026 15:34:13", "MJD PRESTIGE T.MAG")]
     [InlineData("Tranzactie comerciant. Locatie MIMIB893", null)]
     [InlineData("Plata card OMV", "OMV PETROM")]
     public void CardMerchant_FromBcrDetails(string details, string? merchant) =>
