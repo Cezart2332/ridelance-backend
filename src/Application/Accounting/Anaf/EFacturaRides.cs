@@ -29,7 +29,7 @@ internal sealed record EFacturaClassification(EFacturaOrigin Origin, bool IsRide
 public static partial class EFacturaRides
 {
     /// <summary>Versiunea citirii din XML: mesajele citite cu una mai veche se recitesc din arhivă.</summary>
-    public const int ParserVersion = 3;
+    public const int ParserVersion = 4;
 
     /// <summary>Semnul facturilor emise din aplicația noastră; nu sunt niciodată curse.</summary>
     public const string OwnMarker = "generata cu ridelance";

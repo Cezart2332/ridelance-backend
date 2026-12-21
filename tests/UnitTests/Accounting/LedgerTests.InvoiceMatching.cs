@@ -69,11 +69,113 @@ public sealed partial class LedgerTests
         (paid.PaidAmount, paid.PaymentStatus).ShouldBe((600m, InvoicePaymentStatus.Paid));
     }
 
-    /// <summary>Două facturi de 715 lei la același furnizor: nu se ghicește, plata rămâne de ales.</summary>
+    /// <summary>
+    /// Chiria săptămânală are mereu aceeași sumă: plata din 15.12 merge la factura din 15.12, nu întreabă.
+    /// Facturile mai mari ale aceluiași furnizor nu contează cât timp există una cu suma exactă.
+    /// </summary>
+    [Fact]
+    public async Task Payment_of_a_recurring_amount_goes_to_the_invoice_nearest_in_time()
+    {
+        Invoice("VMS 63270", "Vehicle Management Systems SRL", "RO33445566", 1000m, new DateOnly(2026, 10, 20));
+        Invoice("VMS 64062", "Vehicle Management Systems SRL", "RO33445566", 1000m, new DateOnly(2026, 11, 9));
+        Invoice("VMS 64731", "Vehicle Management Systems SRL", "RO33445566", 715m, new DateOnly(2026, 11, 30));
+        Invoice("VMS 65267", "Vehicle Management Systems SRL", "RO33445566", 715m, new DateOnly(2026, 12, 8));
+        EFacturaMessage same = Invoice("VMS 65536", "Vehicle Management Systems SRL", "RO33445566", 715m, new DateOnly(2026, 12, 15));
+        Transaction(-715m, "VEHICLE MANAGEMENT SYSTEMS SRL", "Plata", new DateOnly(2026, 12, 15));
+
+        await Import();
+
+        LedgerEntry payment = await _db.LedgerEntries.SingleAsync();
+        (payment.EFacturaMessageId, payment.ReconciliationStatus).ShouldBe(((Guid?)same.Id, ReconciliationStatus.Matched));
+        same.PaymentStatus.ShouldBe(InvoicePaymentStatus.Paid);
+    }
+
+    /// <summary>Fiecare plată la factura ei, indiferent câte sunt deschise deodată.</summary>
+    [Fact]
+    public async Task Weekly_payments_pair_with_the_weekly_invoices()
+    {
+        EFacturaMessage first = Invoice("V-1", "Vehicle Management Systems SRL", null, 715m, new DateOnly(2026, 12, 1));
+        EFacturaMessage second = Invoice("V-2", "Vehicle Management Systems SRL", null, 715m, new DateOnly(2026, 12, 8));
+        EFacturaMessage third = Invoice("V-3", "Vehicle Management Systems SRL", null, 715m, new DateOnly(2026, 12, 15));
+        foreach (int day in new[] { 2, 8, 16 })
+        {
+            Transaction(-715m, "VEHICLE MANAGEMENT SYSTEMS SRL", "Plata", new DateOnly(2026, 12, day));
+        }
+
+        await Import();
+
+        (await _db.LedgerEntries.OrderBy(e => e.Date).Select(e => e.EFacturaMessageId).ToListAsync()).ShouldBe([first.Id, second.Id, third.Id]);
+    }
+
+    /// <summary>Numărul facturii scris în plată bate data.</summary>
+    [Fact]
+    public async Task The_invoice_number_in_the_details_beats_the_date()
+    {
+        EFacturaMessage older = Invoice("VMS 64731", "Vehicle Management Systems SRL", null, 715m, new DateOnly(2026, 11, 30));
+        Invoice("VMS 65536", "Vehicle Management Systems SRL", null, 715m, new DateOnly(2026, 12, 15));
+        Transaction(-715m, "VEHICLE MANAGEMENT SYSTEMS SRL", "Fact VMS 64731", new DateOnly(2026, 12, 15));
+
+        await Import();
+
+        (await _db.LedgerEntries.SingleAsync()).EFacturaMessageId.ShouldBe(older.Id);
+    }
+
+    /// <summary>Chiria mașinii, recunoscută din articolul facturii: categorie și deductibilitate auto, fără clic.</summary>
+    [Theory]
+    [InlineData("100_PERCENT", 715)]
+    [InlineData("50_PERCENT", 357.5)]
+    public async Task The_rent_on_the_invoice_makes_the_payment_a_deductible_car_rental(string setting, decimal deductible)
+    {
+        (await _db.PfaAccountingSettings.SingleAsync(s => s.PfaRegistrationId == _pfa)).ValueJson = $"\"{setting}\"";
+        EFacturaMessage invoice = Invoice("VMS 65536", "Vehicle Management Systems SRL", null, 715m, new DateOnly(2026, 12, 15));
+        invoice.ItemsText = "Prestări servicii închiriere auto fără șofer · Inchiriere autoturism Toyota Corolla conform contract auto";
+        await _db.SaveChangesAsync();
+        Transaction(-715m, "VEHICLE MANAGEMENT SYSTEMS SRL", "Plata", new DateOnly(2026, 12, 15));
+
+        await Import();
+
+        LedgerEntry payment = await _db.LedgerEntries.SingleAsync();
+        (payment.Category, payment.DeductibleAmount, payment.VehicleRelated).ShouldBe(("CAR_RENTAL", (decimal?)deductible, true));
+    }
+
+    /// <summary>Facturile legate înainte de citirea articolelor își primesc categoria la următorul import; alegerea omului rămâne.</summary>
+    [Fact]
+    public async Task Already_linked_payments_get_the_category_later_but_a_human_choice_stays()
+    {
+        EFacturaMessage rent = Invoice("V-1", "Vehicle Management Systems SRL", null, 715m, new DateOnly(2026, 12, 1));
+        EFacturaMessage other = Invoice("A-1", "Alfa Distributie SRL", null, 90m, new DateOnly(2026, 12, 1));
+        Transaction(-715m, "VEHICLE MANAGEMENT SYSTEMS SRL", "Plata", new DateOnly(2026, 12, 1));
+        Transaction(-90m, "ALFA DISTRIBUTIE SRL", "Plata", new DateOnly(2026, 12, 1));
+        await Import();
+        LedgerEntry rentPayment = await _db.LedgerEntries.SingleAsync(e => e.EFacturaMessageId == rent.Id);
+        LedgerEntry chosen = await _db.LedgerEntries.SingleAsync(e => e.EFacturaMessageId == other.Id);
+        rentPayment.Category.ShouldBeNull();
+        chosen.Category = "PHONE";
+        rent.ItemsText = other.ItemsText = "Inchiriere autoturism";
+        await _db.SaveChangesAsync();
+
+        await Import();
+
+        (rentPayment.Category, chosen.Category).ShouldBe(("CAR_RENTAL", "PHONE"));
+        rentPayment.DeductibleAmount.ShouldNotBeNull();
+    }
+
+    [Theory]
+    [InlineData("Prestari servicii inchiriere auto fara sofer", "CAR_RENTAL")]
+    [InlineData("Chirie autoturism, include RCA si CASCO", "CAR_RENTAL")]
+    [InlineData("Chirie spatiu birou", null)]
+    [InlineData("Motorină EFIX", "FUEL")]
+    [InlineData("Servicii contabilitate noiembrie", "ACCOUNTING")]
+    [InlineData("Revizie + polita RCA", null)]
+    [InlineData("Laptop", null)]
+    [InlineData(null, null)]
+    public void Invoice_items_name_the_category(string? items, string? category) => InvoiceCategories.Of(items).ShouldBe(category);
+
+    /// <summary>Două facturi de 715 lei din aceeași zi, la același furnizor: nu se ghicește, plata rămâne de ales.</summary>
     [Fact]
     public async Task Two_possible_invoices_become_a_question_not_a_match()
     {
-        Invoice("OR-1", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 9, 5));
+        Invoice("OR-1", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 10, 5));
         Invoice("OR-2", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 10, 5));
         Transaction(-715m, "ORANGE ROMANIA SA", "Plata factura", new DateOnly(2026, 10, 12));
 
@@ -125,7 +227,7 @@ public sealed partial class LedgerTests
     [Fact]
     public async Task The_admin_chooses_the_invoice_and_the_rjip_row_opens_it()
     {
-        Invoice("OR-1", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 9, 5));
+        Invoice("OR-1", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 10, 5));
         EFacturaMessage october = Invoice("OR-2", "Orange Romania SA", "RO9010105", 715m, new DateOnly(2026, 10, 5));
         Transaction(-715m, "ORANGE ROMANIA SA", "Plata factura", new DateOnly(2026, 10, 12));
         await Import();

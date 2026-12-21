@@ -162,6 +162,9 @@ public sealed class EFacturaMessage : Entity, IAccountingRecord
     /// </summary>
     public string? PayeeIbans { get; set; }
 
+    /// <summary>Numele și descrierile articolelor, ca text: din ele se recunoaște categoria cheltuielii.</summary>
+    public string? ItemsText { get; set; }
+
     /// <summary>Cât era deja plătit la emitere (<c>PrepaidAmount</c>): la cursele plătite în aplicație, tot totalul.</summary>
     public decimal? PrepaidAmount { get; set; }
 

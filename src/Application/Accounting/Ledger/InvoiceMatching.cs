@@ -26,8 +26,9 @@ internal sealed record InvoiceMatches(IReadOnlyList<InvoiceCandidate> Links, IRe
 /// Numărul facturii în detalii ține loc de furnizor.
 /// </para>
 /// <para>
-/// Plata egală cu restul de plată se leagă când e singura factură posibilă pentru plată și singura plată
-/// posibilă pentru factură. O plată mai mică e o tranșă: se leagă când factura e singura posibilă pentru
+/// Plata egală cu restul de plată se leagă de factura cea mai apropiată ca dată (chiria săptămânală are mereu
+/// aceeași sumă), dacă e plătită în cel mult o săptămână și nici factura n-are o plată mai apropiată; numărul
+/// facturii în detalii bate data. Altfel, cu mai multe facturi de aceeași sumă, rămâne întrebare. O plată mai mică e o tranșă: se leagă când factura e singura posibilă pentru
 /// ea; tranșele aceleiași facturi se aplică cronologic, cât încap în rest. Orice altceva rămâne ambiguu.
 /// </para>
 /// </remarks>
@@ -127,19 +128,24 @@ internal static class InvoiceMatching
         var linkedPayments = new HashSet<Guid>();
         var linkedInvoices = new HashSet<Guid>();
 
-        // Plata exactă: singura factură posibilă cu acest rest, iar factura n-are altă plată exactă.
+        // Plata exactă bate tranșa. Perechea se leagă când fiecare îi e celeilalte cea mai apropiată; ce rămâne
+        // se compară din nou, fără facturile și plățile deja legate.
         List<InvoiceCandidate> exact = [.. candidates.Where(c => !c.Partial)];
-        foreach (InvoiceCandidate candidate in exact)
+        List<InvoiceCandidate> nearest;
+        do
         {
-            if (exact.Count(c => c.Payment.Id == candidate.Payment.Id) == 1 &&
-                exact.Count(c => c.Invoice.Id == candidate.Invoice.Id) == 1 &&
-                candidates.Count(c => c.Payment.Id == candidate.Payment.Id) == 1)
+            nearest = [.. exact.Where(c => IsNearest(c, exact.Where(other => other.Payment.Id == c.Payment.Id)) &&
+                                           IsNearest(c, exact.Where(other => other.Invoice.Id == c.Invoice.Id)))];
+            foreach (InvoiceCandidate candidate in nearest)
             {
                 links.Add(candidate);
                 linkedPayments.Add(candidate.Payment.Id);
                 linkedInvoices.Add(candidate.Invoice.Id);
             }
+
+            exact.RemoveAll(c => linkedPayments.Contains(c.Payment.Id) || linkedInvoices.Contains(c.Invoice.Id));
         }
+        while (nearest.Count > 0);
 
         // Tranșele: plăți pentru care factura e singura posibilă, cronologic, cât încap în rest.
         IEnumerable<IGrouping<Guid, InvoiceCandidate>> tranches = candidates
@@ -165,12 +171,28 @@ internal static class InvoiceMatching
         }
 
         var ambiguous = candidates
-            .Where(c => !linkedPayments.Contains(c.Payment.Id))
+            .Where(c => !linkedPayments.Contains(c.Payment.Id) && !linkedInvoices.Contains(c.Invoice.Id))
             .GroupBy(c => c.Payment.Id)
-            .Where(g => g.Select(c => c.Invoice.Id).Distinct().Count() > 1 || exact.Count(c => c.Invoice.Id == g.First().Invoice.Id) > 1)
-            .ToDictionary(g => g.Key, g => (IReadOnlyList<EFacturaMessage>)[.. g.Select(c => c.Invoice).DistinctBy(i => i.Id).OrderBy(i => i.IssueDate)]);
+            .Where(g => candidates.Count(c => c.Payment.Id == g.Key) > 1 || exact.Count(c => c.Invoice.Id == g.First().Invoice.Id) > 1)
+            .ToDictionary(g => g.Key, g => (IReadOnlyList<EFacturaMessage>)[.. g.Select(c => c.Invoice).DistinctBy(i => i.Id).OrderBy(i => i.IssueDate).ThenBy(i => i.InvoiceNumber, StringComparer.Ordinal)]);
         return new InvoiceMatches(links, ambiguous);
     }
+
+    /// <summary>Cât de târziu mai e limpede că plata e a ultimei facturi, când sunt mai multe de aceeași sumă.</summary>
+    private const int ObviousDays = 7;
+
+    /// <summary>Singura variantă sau, dintre mai multe, strict cea mai apropiată și plătită la timp.</summary>
+    private static bool IsNearest(InvoiceCandidate candidate, IEnumerable<InvoiceCandidate> all)
+    {
+        List<InvoiceCandidate> others = [.. all.Where(other => other != candidate)];
+        return others.Count == 0 || Distance(candidate) <= ObviousDays && others.All(other => Distance(candidate) < Distance(other));
+    }
+
+    /// <summary>Zilele dintre factură și plată; numărul facturii scris în plată e mai sigur decât orice dată.</summary>
+    private static int Distance(InvoiceCandidate candidate) =>
+        MentionsNumber(candidate.Payment, candidate.Invoice.InvoiceNumber)
+            ? -1
+            : candidate.Payment.Date.DayNumber - candidate.Invoice.IssueDate!.Value.DayNumber;
 
     /// <summary>R04 / R04b: plata devine „plata facturii”, factura își actualizează suma plătită.</summary>
     public static void Link(EFacturaMessage invoice, LedgerEntry payment, bool partial)

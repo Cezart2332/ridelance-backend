@@ -79,12 +79,13 @@ internal sealed class EFacturaLedgerSource(IApplicationDbContext db) : ILedgerSo
         payments.RemoveAll(p => context.ClosedPeriods.Contains(p.AccountingPeriod));
         Dictionary<Guid, string> ibans = await InvoiceMatching.PayeeIbansAsync(db, payments, cancellationToken);
 
-        // Candidații în ambele sensuri: o legătură se aplică doar când e singura posibilă.
+        // Candidații în ambele sensuri: o legătură se aplică doar când e limpede cu ce factură merge plata.
         InvoiceMatches matches = InvoiceMatching.Resolve(InvoiceMatching.Candidates(invoices, payments, ibans));
         int updated = uploadedLinked;
         foreach (InvoiceCandidate link in matches.Links)
         {
             InvoiceMatching.Link(link.Invoice, link.Payment, link.Partial);
+            InvoiceCategories.Fill(link.Payment, link.Invoice, context.Rules);
             DeductibilityService.Resolve(link.Payment, context.Rules);
             updated++;
         }

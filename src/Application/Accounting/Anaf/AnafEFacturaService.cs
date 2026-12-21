@@ -401,6 +401,7 @@ internal sealed class AnafEFacturaService(
         message.VatAmount = invoice.Vat;
         message.PrepaidAmount = invoice.Prepaid;
         message.PayeeIbans = invoice.PayeeIbans is { Count: > 0 } ibans ? string.Join(';', ibans.Take(4)) : null;
+        message.ItemsText = invoice.ItemNames is { Count: > 0 } items ? Ledger.LedgerSupport.Cut(string.Join(" · ", items.Distinct(StringComparer.Ordinal)), 1000) : null;
 
         EFacturaClassification classification = EFacturaRides.Classify(message.Kind, invoice, pfaCui);
         message.Origin = classification.Origin;

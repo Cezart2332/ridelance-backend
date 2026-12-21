@@ -55,6 +55,8 @@ public sealed partial class LedgerTests : IDisposable
         _db.ExpenseCategoryRules.AddRange(
             Category("FUEL", vehicle: true, DeductibilityType.Percent100, "OMV|PETROM"),
             Category("CAR_SERVICE", vehicle: true, DeductibilityType.Percent100, "SERVICE"),
+            Category("CAR_RENTAL", vehicle: true, DeductibilityType.Percent100, null),
+            Category("ACCOUNTING", vehicle: false, DeductibilityType.Percent100, null),
             Category("PHONE", vehicle: false, DeductibilityType.Percent100, "ORANGE"),
             Category("DEPRECIATION", vehicle: true, DeductibilityType.SpecialRule, null),
             Category("PERSONAL", vehicle: false, DeductibilityType.NonDeductible, null),

@@ -263,10 +263,14 @@ public sealed class AnafEFacturaTests : IDisposable
         message.Origin.ShouldBe(EFacturaOrigin.Fonoa);
         message.Kind.ShouldBe(EFacturaMessageKind.Sent);
 
+        string? items = message.ItemsText;
+        items.ShouldNotBeNullOrWhiteSpace();
         message.ParserVersion = 1;
         message.IsRideInvoice = false;
+        message.ItemsText = null;
         await _db.SaveChangesAsync();
         (await service.RereadStaleAsync(null, CancellationToken.None)).ShouldBe(1);
+        message.ItemsText.ShouldBe(items);
         message.IsRideInvoice.ShouldBeTrue();
 
         (await service.SetRideAsync(_pfa, message.Id, false, CancellationToken.None)).IsSuccess.ShouldBeTrue();

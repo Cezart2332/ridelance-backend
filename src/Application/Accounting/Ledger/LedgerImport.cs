@@ -51,6 +51,12 @@ internal sealed class RunLedgerImportCommandHandler(
             await db.SaveChangesAsync(cancellationToken);
         }
 
+        // Restul o iau de pe factura din SPV, din articolele ei (de ex. chiria mașinii).
+        if (await InvoiceCategories.ApplyAsync(db, context.PfaId, context.Rules, cancellationToken) > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
         // Controlul la fiecare rulare (tieout): ce nu e exact într-un loc apare imediat, nu abia la închiderea lunii.
         IReadOnlyList<string> control = await ControlAsync(db, context, DateOnly.FromDateTime(DateTime.UtcNow), cancellationToken);
         if (control.Count > 0 && results.Count > 0)
