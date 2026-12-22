@@ -99,6 +99,7 @@ internal sealed class UploadExpenseDocumentCommandHandler(
         string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(command.File.Content));
         ExpenseDocument? same = await db.ExpenseDocuments.AsNoTracking()
             .Where(d => d.PfaRegistrationId == command.PfaId && d.ContentSha256 == sha)
+            .InUse(db)
             .OrderBy(d => d.UploadedAtUtc)
             .FirstOrDefaultAsync(cancellationToken);
         if (same is not null)

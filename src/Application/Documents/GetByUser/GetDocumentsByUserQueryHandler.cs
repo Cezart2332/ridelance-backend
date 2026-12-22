@@ -17,7 +17,9 @@ internal sealed class GetDocumentsByUserQueryHandler(IApplicationDbContext conte
     {
         List<DocumentSummary> documents = await context.Documents
             .AsNoTracking()
-            .Where(d => d.UserId == query.UserId)
+            // Bonul scos ca duplicat nu se mai arată; celelalte acte înlocuite rămân în dosar.
+            .Where(d => d.UserId == query.UserId &&
+                        !(d.IsSuperseded && (d.Category == DocumentCategory.Cheltuiala || d.Origin == DocumentOrigin.AccountingUpload)))
             .OrderByDescending(d => d.UploadedAtUtc)
             .Select(d => new DocumentSummary(
                 d.Id,

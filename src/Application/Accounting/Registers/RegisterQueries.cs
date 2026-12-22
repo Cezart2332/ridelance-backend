@@ -3,6 +3,7 @@ using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
 using Application.Abstractions.Services;
 using Application.Accounting.Contracts;
+using Application.Accounting.Ledger;
 using Domain.Accounting;
 using Microsoft.EntityFrameworkCore;
 using SharedKernel;
@@ -69,7 +70,25 @@ internal sealed class GetRjipQueryHandler(IApplicationDbContext db, Microsoft.Ex
             query.PfaId, query.From, query.To, entries,
             options?.Value.ManualChannelMapping ?? ManualChannelMapping.OwnerContributionAndCash,
             await RjipSources.LoadAsync(db, entries, cancellationToken));
-        return query.Regenerate ? live : await WithSnapshotsAsync(live, cancellationToken);
+        if (query.Regenerate)
+        {
+            return live;
+        }
+
+        // Semnalate doar pe ecran: nu intră în registrul generat și nici în snapshotul lunii.
+        IReadOnlyDictionary<Guid, DuplicateOf> duplicates = await ExpenseDuplicates.OfEntriesAsync(
+            db, entries.Select(e => e.Entry), (options?.Value ?? new AccountingOptions()).ExpenseMatchDays, cancellationToken);
+        if (duplicates.Count > 0)
+        {
+            live = live with
+            {
+                Rows = [.. live.Rows.Select(row => row.CashOut + row.BankOut > 0 && duplicates.TryGetValue(row.LedgerEntryId, out DuplicateOf? original)
+                    ? row with { Duplicate = original }
+                    : row)],
+            };
+        }
+
+        return await WithSnapshotsAsync(live, cancellationToken);
     }
 
     /// <summary>

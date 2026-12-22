@@ -2,6 +2,7 @@ using Application.Abstractions.Messaging;
 using Application.Accounting.Contracts;
 using Application.Accounting.FiscalRegister;
 using Application.Accounting.Inventory;
+using Application.Accounting.Ledger;
 using Application.Accounting.Registers;
 using Infrastructure.Authorization;
 using SharedKernel;
@@ -57,6 +58,16 @@ internal sealed class RegisterEndpoints : IEndpoint
             (await handler.Handle(new LinkPaymentToDocumentCommand(id, request.DocumentEntryId), cancellationToken)).Match(Results.Ok, CustomResults.Problem))
             .RequireAuthorization(Permissions.ManageAccounting)
             .WithTags(Tags.Accounting);
+
+        app.MapPost("accounting/ledger-entries/{id:guid}/remove-duplicate", async (
+            Guid id, ICommandHandler<RemoveDuplicateEntryCommand> handler, CancellationToken cancellationToken) =>
+            (await handler.Handle(new RemoveDuplicateEntryCommand(id), cancellationToken)).Match(Results.NoContent, CustomResults.Problem))
+            .RequireAuthorization(Permissions.ManageAccounting)
+            .WithTags(Tags.Accounting);
+
+        group.MapPost("documents/{documentId:guid}/remove-duplicate", async (
+            Guid pfaId, Guid documentId, ICommandHandler<RemoveDuplicateDocumentCommand> handler, CancellationToken cancellationToken) =>
+            (await handler.Handle(new RemoveDuplicateDocumentCommand(pfaId, documentId), cancellationToken)).Match(Results.NoContent, CustomResults.Problem));
 
         group.MapGet("registers/rjip", async (Guid pfaId, DateOnly from, DateOnly to, bool? regenerate, IQueryHandler<GetRjipQuery, RjipView> handler, CancellationToken cancellationToken) =>
             (await handler.Handle(new GetRjipQuery(pfaId, from, to, regenerate ?? false), cancellationToken)).Match(Results.Ok, CustomResults.Problem));

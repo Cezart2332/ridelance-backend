@@ -97,6 +97,7 @@ internal static class LedgerConsistency
         List<string> closed = [.. context.ClosedPeriods];
         int unpaid = (await db.ExpenseDocuments.AsNoTracking()
                 .Where(d => d.PfaRegistrationId == context.PfaId && d.LedgerEntryId == null && d.Date >= from && d.Date <= to && d.Total > 0)
+                .InUse(db)
                 .Select(d => d.Date!.Value)
                 .ToListAsync(cancellationToken))
             .Count(date => !closed.Contains(LedgerSupport.PeriodOf(date)));

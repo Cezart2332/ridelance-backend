@@ -1,3 +1,5 @@
+using Application.Accounting.Ledger;
+
 namespace Application.Expenses;
 
 /// <param name="DocumentStatus">
@@ -34,4 +36,6 @@ public sealed record DeductibleExpenseResponse(
     string? PaymentMethod = null,
     DateOnly? PaymentDate = null,
     /// <summary>De ce a respins contabilul documentul. Doar cât e respins.</summary>
-    string? DocumentReviewNote = null);
+    string? DocumentReviewNote = null,
+    ExpenseReading? Reading = null,
+    DuplicateOf? Duplicate = null);

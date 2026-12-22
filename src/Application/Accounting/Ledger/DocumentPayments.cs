@@ -149,6 +149,7 @@ public static class DocumentPayments
         List<UnpaidDocument> unreadable = [.. (await db.ExpenseDocuments.AsNoTracking()
                 .Where(d => d.PfaRegistrationId == pfaId && d.LedgerEntryId == null && (d.Date == null || d.Total == null || d.Total <= 0) &&
                             (d.Date != null ? d.Date >= start && d.Date <= end : d.UploadedAtUtc >= from0 && d.UploadedAtUtc < to0))
+                .InUse(db)
                 .ToListAsync(cancellationToken))
             .Select(d => new UnpaidDocument(d, [], Unreadable: true))
             .Where(u => !closed.Contains(LedgerSupport.PeriodOf(u.Date)))];
@@ -253,6 +254,7 @@ public static class DocumentPayments
     {
         List<ExpenseDocument> pending = await (tracking ? db.ExpenseDocuments : db.ExpenseDocuments.AsNoTracking())
             .Where(d => d.PfaRegistrationId == pfaId && d.LedgerEntryId == null && d.Date != null && d.Total > 0)
+            .InUse(db)
             .ToListAsync(cancellationToken);
         pending.RemoveAll(d => closed.Contains(LedgerSupport.PeriodOf(d.Date!.Value)));
         return pending;
@@ -573,7 +575,7 @@ public static class DocumentPayments
     };
 
     /// <summary>Înregistrările de care depinde altceva (corecturi, active, chirii, plăți nerezidenți): nu se ating.</summary>
-    private static async Task<HashSet<Guid>> ReferencedAsync(IApplicationDbContext db, List<Guid> ids, CancellationToken cancellationToken)
+    internal static async Task<HashSet<Guid>> ReferencedAsync(IApplicationDbContext db, List<Guid> ids, CancellationToken cancellationToken)
     {
         var referenced = new HashSet<Guid>();
         referenced.UnionWith(await db.LedgerEntries.Where(e => e.StornoOfEntryId != null && ids.Contains(e.StornoOfEntryId.Value)).Select(e => e.StornoOfEntryId!.Value).ToListAsync(cancellationToken));

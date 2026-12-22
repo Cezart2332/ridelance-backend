@@ -157,7 +157,13 @@ internal static class LedgerSupport
         }
 
         IReadOnlyDictionary<Guid, string> reviews = await DocumentReviews.ReasonsAsync(db, [.. rows.Select(row => row.Entry)], cancellationToken);
-        List<LedgerEntryDto> items = [.. rows.Select(row => Dto(row.Entry, row.RowVersion, sources) with { ReviewReason = reviews.GetValueOrDefault(row.Entry.Id) })];
+        IReadOnlyDictionary<Guid, DuplicateOf> duplicates = await ExpenseDuplicates.OfEntriesAsync(
+            db, rows.Select(row => row.Entry), new AccountingOptions().ExpenseMatchDays, cancellationToken);
+        List<LedgerEntryDto> items = [.. rows.Select(row => Dto(row.Entry, row.RowVersion, sources) with
+        {
+            ReviewReason = reviews.GetValueOrDefault(row.Entry.Id),
+            Duplicate = duplicates.GetValueOrDefault(row.Entry.Id),
+        })];
         if (invoiceIds.Count == 0)
         {
             return items;

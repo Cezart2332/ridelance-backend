@@ -78,7 +78,8 @@ public sealed record OpenExpenseDocumentDto(
     string? Number,
     string? Supplier,
     decimal? Amount,
-    string? Summary = null);
+    string? Summary = null,
+    DuplicateOf? Duplicate = null);
 
 /// <summary><c>GET /accounting/pfas/{pfaId}/expense-documents/open</c></summary>
 public sealed record ListOpenExpenseDocumentsQuery(Guid PfaId) : IQuery<IReadOnlyList<OpenExpenseDocumentDto>>;
@@ -87,7 +88,7 @@ public sealed record ListOpenExpenseDocumentsQuery(Guid PfaId) : IQuery<IReadOnl
 /// Documentele care pot justifica o plată. Cele încărcate de client au fișa lor (<c>deductible-expenses</c>)
 /// și nu se repetă aici.
 /// </summary>
-internal sealed class ListOpenExpenseDocumentsQueryHandler(IApplicationDbContext db)
+internal sealed class ListOpenExpenseDocumentsQueryHandler(IApplicationDbContext db, Microsoft.Extensions.Options.IOptions<AccountingOptions>? options = null)
     : IQueryHandler<ListOpenExpenseDocumentsQuery, IReadOnlyList<OpenExpenseDocumentDto>>
 {
     public async Task<Result<IReadOnlyList<OpenExpenseDocumentDto>>> Handle(ListOpenExpenseDocumentsQuery query, CancellationToken cancellationToken)
@@ -101,8 +102,15 @@ internal sealed class ListOpenExpenseDocumentsQueryHandler(IApplicationDbContext
             .Where(d => d.PfaRegistrationId == query.PfaId && d.LedgerEntryId == null &&
                         !db.DeductibleExpenses.Any(e => e.DocumentId == d.DocumentId) &&
                         !db.Documents.Any(f => f.Id == d.DocumentId && f.Status == DocumentStatus.Rejected))
-            .Select(d => new OpenExpenseDocumentDto(OpenDocumentKind.Document, d.Id, d.DocumentId, d.Date, d.Number, d.Merchant, d.Total, null))
+            .Select(d => new OpenExpenseDocumentDto(OpenDocumentKind.Document, d.Id, d.DocumentId, d.Date, d.Number, d.Merchant, d.Total, null, null))
             .ToListAsync(cancellationToken);
+        if (documents.Count > 0)
+        {
+            (_, IReadOnlyDictionary<Guid, DuplicateOf> duplicates) = await ExpenseDuplicates.OfDocumentsAsync(
+                db, query.PfaId, (options?.Value ?? new AccountingOptions()).ExpenseMatchDays, cancellationToken);
+            documents = [.. documents.Select(d => d with { Duplicate = duplicates.GetValueOrDefault(d.SourceId) })];
+        }
+
         List<EFacturaMessage> invoices = await InvoiceMatching.OpenInvoicesAsync(db, query.PfaId, cancellationToken, tracking: false);
 
         IReadOnlyList<OpenExpenseDocumentDto> open =

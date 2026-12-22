@@ -21,7 +21,7 @@ public sealed record ExpenseBankChoice(Guid Id, DateOnly Date, decimal Amount, s
 public sealed record ExpenseSuggestion(string? SupplierName, DateOnly? Date, decimal? Total, decimal? Vat,
     string? DocumentType, string? Category, string? Number, decimal PersonalAmount, string? Currency,
     bool Ready, IReadOnlyList<ExpenseCategoryChoice> Categories, IReadOnlyList<ExpenseBankChoice> Payments,
-    Guid? LedgerEntryId, string? PaymentMethod, DateOnly? PaymentDate);
+    Guid? LedgerEntryId, string? PaymentMethod, DateOnly? PaymentDate, DuplicateOf? Duplicate = null);
 public sealed record GetExpenseSuggestionQuery(Guid PfaId, Guid ExpenseId, decimal? Total = null) : IQuery<ExpenseSuggestion>;
 
 internal sealed class GetExpenseSuggestionQueryHandler(IApplicationDbContext db, IUserContext user,
@@ -105,9 +105,12 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
             .OrderByDescending(e => e.Date).Select(e => new ExpenseBankChoice(e.Id, e.Date, -e.Amount, e.Description)).ToListAsync(cancellationToken) : [];
         HashSet<string> closed = await LedgerSupport.ClosedPeriodsAsync(db, expense.PfaRegistrationId, cancellationToken);
         payments = payments.Where(p => !closed.Contains(LedgerSupport.PeriodOf(p.Date))).ToList();
+        (_, IReadOnlyDictionary<Guid, DuplicateOf> duplicates) = await ExpenseDuplicates.OfDocumentsAsync(
+            db, expense.PfaRegistrationId, new AccountingOptions().ExpenseMatchDays, cancellationToken);
         return new(supplier, date, total, expense.VatAmount ?? MoneyParser.Parse(Read("vat_amount")), expense.DocumentTypeLabel ?? Read("document_type"),
             entry?.Category ?? category, document?.Number ?? Read("document_number"), entry?.PersonalAmount ?? MoneyParser.Parse(Read("personal_amount")) ?? 0,
-            Read("currency") ?? expense.Currency, fields.Count > 0, choices, payments, entry?.Id, entry?.PaymentMethod.ToString(), entry?.Date);
+            Read("currency") ?? expense.Currency, fields.Count > 0, choices, payments, entry?.Id, entry?.PaymentMethod.ToString(), entry?.Date,
+            duplicates.GetValueOrDefault(expense.DocumentId));
     }
 
     private static string? LegacyCategory(string text)

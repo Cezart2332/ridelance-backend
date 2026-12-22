@@ -15,7 +15,8 @@ public sealed record GetDeductibleExpensesByPfaQuery(
 
 internal sealed class GetDeductibleExpensesByPfaQueryHandler(
     IApplicationDbContext context,
-    IUserContext userContext)
+    IUserContext userContext,
+    Microsoft.Extensions.Options.IOptions<Accounting.AccountingOptions>? options = null)
     : IQueryHandler<GetDeductibleExpensesByPfaQuery, List<DeductibleExpenseResponse>>
 {
     public async Task<Result<List<DeductibleExpenseResponse>>> Handle(
@@ -101,6 +102,10 @@ internal sealed class GetDeductibleExpensesByPfaQueryHandler(
         List<Domain.Accounting.LedgerEntry> payments = await context.LedgerEntries.AsNoTracking()
             .Where(e => e.PfaRegistrationId == pfa.Id && e.SourceDocumentId != null && documentIds.Contains(e.SourceDocumentId.Value))
             .ToListAsync(cancellationToken);
+        (IReadOnlyDictionary<Guid, Accounting.Ledger.ExpenseReading> readings, IReadOnlyDictionary<Guid, Accounting.Ledger.DuplicateOf> duplicates) = items.Count == 0
+            ? (new Dictionary<Guid, Accounting.Ledger.ExpenseReading>(), new Dictionary<Guid, Accounting.Ledger.DuplicateOf>())
+            : await Accounting.Ledger.ExpenseDuplicates.OfDocumentsAsync(
+                context, pfa.Id, (options?.Value ?? new Accounting.AccountingOptions()).ExpenseMatchDays, cancellationToken);
         return items.Select(item =>
         {
             Domain.Accounting.LedgerEntry? entry = payments.FirstOrDefault(e => e.SourceDocumentId == item.DocumentId);
@@ -110,6 +115,8 @@ internal sealed class GetDeductibleExpensesByPfaQueryHandler(
                 DeductibleAmount = entry?.ReconciliationStatus is Domain.Accounting.ReconciliationStatus.Matched or Domain.Accounting.ReconciliationStatus.Partial ? entry.DeductibleAmount : null,
                 PaymentMethod = entry?.PaymentMethod.ToString(),
                 PaymentDate = entry?.Date,
+                Reading = readings.GetValueOrDefault(item.DocumentId),
+                Duplicate = duplicates.GetValueOrDefault(item.DocumentId),
             };
         }).ToList();
     }

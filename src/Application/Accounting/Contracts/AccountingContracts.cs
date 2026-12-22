@@ -444,7 +444,8 @@ public sealed record LedgerEntryDto(
     decimal? RefDeductibleAmount = null,
     string? InvoiceSummary = null,
     string? SupplierActivity = null,
-    string? ReviewReason = null);
+    string? ReviewReason = null,
+    Ledger.DuplicateOf? Duplicate = null);
 
 /// <summary>Câmpurile trimise sunt doar cele schimbate; <c>Reason</c> e obligatoriu.</summary>
 public sealed record UpdateLedgerEntryRequest(JsonElement Fields, string Reason);
@@ -585,7 +586,8 @@ public sealed record RjipRow(
     Registers.RegisterExceptionKind? Exception = null,
     string? BankDetails = null,
     BankClassification? Proposal = null,
-    RjipDocumentRef? Source = null);
+    RjipDocumentRef? Source = null,
+    Ledger.DuplicateOf? Duplicate = null);
 
 /// <summary>Unde se deschide documentul unui rând RJIP.</summary>
 [System.Text.Json.Serialization.JsonConverter(typeof(SharedKernel.UpperSnakeCaseEnumConverter<RjipDocumentKind>))]
