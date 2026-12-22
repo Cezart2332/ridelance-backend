@@ -157,6 +157,41 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         return null;
     }
 
+    /// <summary>Plata din bancă poate primi documentul; altfel, motivul exact, ca omul să știe ce are de făcut.</summary>
+    private async Task<Result> BankPaymentFitsAsync(
+        DeductibleExpense expense, LedgerEntry payment, DateOnly paidOn, EFacturaMessage? invoice, bool approve, CancellationToken cancellationToken)
+    {
+        if (payment.SourceDocumentId is { } attached && attached != expense.DocumentId)
+        {
+            string? file = await db.Documents.Where(d => d.Id == attached).Select(d => d.OriginalFileName).SingleOrDefaultAsync(cancellationToken);
+            return Result.Failure(Error.Problem("Expense.PaymentTaken", $"Plata are deja un document: {file ?? payment.DocumentLabel}."));
+        }
+
+        if (payment.EFacturaMessageId is { } linked && linked != invoice?.Id)
+        {
+            string? number = await db.EFacturaMessages.Where(i => i.Id == linked).Select(i => i.InvoiceNumber).SingleOrDefaultAsync(cancellationToken);
+            return Result.Failure(Error.Problem("Expense.PaymentTaken", $"Plata e deja justificată de factura din SPV {number}.".Replace(" .", ".", StringComparison.Ordinal)));
+        }
+
+        if (payment.Amount != -expense.AmountRon)
+        {
+            return Result.Failure(Error.Problem("Expense.BankAmount",
+                $"Totalul documentului ({AccountingJson.Amount(expense.AmountRon!.Value)} lei) nu e suma plății ({AccountingJson.Amount(Math.Abs(payment.Amount))} lei)."));
+        }
+
+        if (payment.Date != paidOn)
+        {
+            return Result.Failure(Error.Problem("Expense.BankDate", $"Data plății din extras e {payment.Date.ToString("dd.MM.yyyy", CultureInfo.InvariantCulture)}."));
+        }
+
+        // Plata încă neclasificată devine cheltuială când contabilul îi pune documentul.
+        bool open = approve && payment.TransactionType is LedgerTransactionType.Tax or LedgerTransactionType.Other &&
+                    payment.ReconciliationStatus is ReconciliationStatus.Unmatched or ReconciliationStatus.NeedsReview;
+        return payment.TransactionType == LedgerTransactionType.Expense || open
+            ? Result.Success()
+            : Result.Failure(Error.Problem("Expense.NotExpense", "Plata e clasificată altfel decât cheltuială. Schimbă tipul ei din Modifică, apoi asociază documentul."));
+    }
+
     public async Task<Result> SavePaymentAsync(DeductibleExpense expense, string? method, DateOnly? paidOn,
         Guid? bankId, string? category, decimal personal, string? number, string? reason, bool approve, CancellationToken cancellationToken)
     {
@@ -269,11 +304,15 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         else if (method == "Bank")
         {
             entry = await db.LedgerEntries.SingleOrDefaultAsync(e => e.Id == bankId && e.PfaRegistrationId == expense.PfaRegistrationId, cancellationToken);
-            if (entry == null || entry.Source != LedgerSource.Bank || entry.BankTransactionId == null || entry.Amount != -expense.AmountRon || entry.Date != paidOn ||
-                entry.TransactionType != LedgerTransactionType.Expense || entry.SourceDocumentId != null || entry.SettlementGroupId != null ||
-                entry.EFacturaMessageId != null && entry.EFacturaMessageId != invoice?.Id)
+            if (entry == null || entry.Source != LedgerSource.Bank || entry.BankTransactionId == null || entry.SettlementGroupId != null)
             {
                 return Result.Failure(Error.Problem("Expense.BankRequired", "Selectează plata exactă din OpenBanking. Sincronizează banca dacă plata lipsește."));
+            }
+
+            Result fits = await BankPaymentFitsAsync(expense, entry, paidOn.Value, invoice, approve, cancellationToken);
+            if (fits.IsFailure)
+            {
+                return fits;
             }
 
             Result editable = await UpdateLedgerEntryCommandHandler.EnsureEditableAsync(db, entry, cancellationToken);
@@ -281,6 +320,9 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
             {
                 return editable;
             }
+
+            entry.TransactionType = LedgerTransactionType.Expense;
+            entry.ProposedClassification = null;
         }
         else if (bankId is { } cashId)
         {

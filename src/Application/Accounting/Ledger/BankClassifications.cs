@@ -88,9 +88,20 @@ public static class BankClassifications
         entry.TransactionType = type;
         entry.Category = category;
         entry.ProposedClassification = null;
+        if (classification == BankClassification.Expense)
+        {
+            // Furnizorul cunoscut își aduce categoria, deci și procentul deductibil, ca la import.
+            entry.Category ??= DeductibilityService.Classify(rules.Categories, entry.Date, entry.Counterparty, entry.Description)?.Category;
+        }
 
-        // O cheltuială obișnuită cere documentul (R01); restul au extrasul drept justificativ.
-        entry.ReconciliationStatus = classification == BankClassification.Expense ? ReconciliationStatus.Unmatched : ReconciliationStatus.Matched;
+        // O cheltuială obișnuită cere documentul (R01), dacă nu-l are deja; restul au extrasul drept justificativ.
+        bool documented = entry.SourceDocumentId is not null || entry.EFacturaMessageId is not null;
+        entry.ReconciliationStatus = classification switch
+        {
+            BankClassification.Expense when !documented => ReconciliationStatus.Unmatched,
+            BankClassification.Expense when entry.ReconciliationStatus == ReconciliationStatus.Partial => ReconciliationStatus.Partial,
+            _ => ReconciliationStatus.Matched,
+        };
         if (!entry.ClosedPeriodFlag)
         {
             entry.Status = verified ? LedgerEntryStatus.Verified : LedgerEntryStatus.AutoImported;

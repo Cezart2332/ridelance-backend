@@ -20,7 +20,7 @@ public sealed record RebuildLedgerCommand(Guid PfaId) : ICommand<LedgerRebuildRe
     /// Versiunea regulilor. O refacere rulează o singură dată pe versiune și PFA; o versiune nouă (reguli
     /// noi) le reface din nou la următorul deploy.
     /// </summary>
-    public const string Version = "registre-ca-la-carte-v5";
+    public const string Version = "registre-ca-la-carte-v6";
 }
 
 /// <param name="Skipped">PFA-ul nu are registre ținute de noi (PFAlone) sau a fost deja refăcut cu această versiune.</param>
@@ -75,7 +75,7 @@ internal sealed class RebuildLedgerCommandHandler(
         await InvoiceCategories.ApplyAsync(db, pfa.Id, context.Rules, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
 
-        await ReleaseReadableDocumentsAsync(pfa.Id, context.ClosedPeriods, cancellationToken);
+        await ReleaseReadableDocumentsAsync(pfa.Id, context.ClosedPeriods, context.Rules, cancellationToken);
 
         AccountingAudit.Record(db, pfa.Id, "PfaRegistration", pfa.Id, AuditAction, null,
             new { reclassified, imported = imported.Select(r => new { r.Source, r.Created, r.Updated }) }, Version, null);
@@ -101,16 +101,18 @@ internal sealed class RebuildLedgerCommandHandler(
     }
 
     /// <summary>
-    /// Cheltuielile cu document și categorie ținute cu 0 în REF fără motiv: documentul e aprobat de un om sau
-    /// CUI-ul de client era citit greșit. Cele cu alt CUI, dovedit, și cele respinse rămân de verificat.
+    /// Cheltuielile cu document ținute cu 0 în REF fără motiv: documentul e aprobat de un om, CUI-ul de client
+    /// era citit greșit sau plata a fost trecută „fără document” la clasificare, deși îl avea. Furnizorul
+    /// cunoscut își aduce categoria. Cele cu alt CUI, dovedit, și cele respinse rămân de verificat.
     /// </summary>
-    private async Task ReleaseReadableDocumentsAsync(Guid pfaId, IEnumerable<string> closedPeriods, CancellationToken cancellationToken)
+    private async Task ReleaseReadableDocumentsAsync(Guid pfaId, IEnumerable<string> closedPeriods, LedgerRules rules, CancellationToken cancellationToken)
     {
         List<string> closed = [.. closedPeriods];
         List<LedgerEntry> held = await db.LedgerEntries
             .Where(e => e.PfaRegistrationId == pfaId && e.TransactionType == LedgerTransactionType.Expense &&
-                        e.ReconciliationStatus == ReconciliationStatus.NeedsReview && e.Status != LedgerEntryStatus.Locked &&
-                        e.SourceDocumentId != null && e.Category != null && !e.ClosedPeriodFlag && !closed.Contains(e.AccountingPeriod))
+                        (e.ReconciliationStatus == ReconciliationStatus.NeedsReview || e.ReconciliationStatus == ReconciliationStatus.Unmatched) &&
+                        e.Status != LedgerEntryStatus.Locked && e.Amount != 0 && e.StornoOfEntryId == null &&
+                        e.SourceDocumentId != null && !e.ClosedPeriodFlag && !closed.Contains(e.AccountingPeriod))
             .ToListAsync(cancellationToken);
         if (held.Count == 0)
         {
@@ -133,20 +135,25 @@ internal sealed class RebuildLedgerCommandHandler(
 
             // Fișierele încărcate din contabilitate se salvează direct „Verified”: doar la bonul clientului starea e a unui om.
             bool approved = file is { Status: DocumentStatus.Verified, Category: DocumentCategory.Cheltuiala };
-            if (file?.Status == DocumentStatus.Rejected ||
-                ReceiptSplit.Confidence(document?.BeneficiaryCui, cui, entry.Category, document?.MerchantCui, approved) != ReconciliationStatus.Matched)
+            string? category = entry.Category ?? DeductibilityService.Classify(rules.Categories, entry.Date, entry.Counterparty, entry.Description)?.Category;
+            ReconciliationStatus confidence = file?.Status == DocumentStatus.Rejected
+                ? ReconciliationStatus.NeedsReview
+                : ReceiptSplit.Confidence(document?.BeneficiaryCui, cui, category, document?.MerchantCui, approved);
+            if (confidence == entry.ReconciliationStatus && category == entry.Category)
             {
                 continue;
             }
 
-            var before = new { entry.Status, entry.ReconciliationStatus };
-            entry.ReconciliationStatus = ReconciliationStatus.Matched;
-            if (entry.Status == LedgerEntryStatus.NeedsReview)
+            var before = new { entry.Status, entry.ReconciliationStatus, entry.Category };
+            entry.ReconciliationStatus = confidence;
+            entry.Category = category;
+            DeductibilityService.Resolve(entry, rules);
+            if (entry.Status == LedgerEntryStatus.NeedsReview && confidence == ReconciliationStatus.Matched)
             {
                 entry.Status = approved ? LedgerEntryStatus.Verified : LedgerEntryStatus.AutoImported;
             }
 
-            AccountingAudit.Record(db, pfaId, nameof(LedgerEntry), entry.Id, "REBUILD_DOCUMENT", before, new { entry.Status, entry.ReconciliationStatus }, Version, null);
+            AccountingAudit.Record(db, pfaId, nameof(LedgerEntry), entry.Id, "REBUILD_DOCUMENT", before, new { entry.Status, entry.ReconciliationStatus, entry.Category }, Version, null);
         }
     }
 

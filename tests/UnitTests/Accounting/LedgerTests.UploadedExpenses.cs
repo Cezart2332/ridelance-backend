@@ -231,6 +231,71 @@ public sealed partial class LedgerTests
         (await DocumentReviews.SettledDocumentIds(_db).ToListAsync()).ShouldBe([expense.DocumentId]);
     }
 
+    /// <summary>
+    /// Plata A.R.R. cu document, trecută „cheltuială” din registru: rămâne justificată, cu categoria și 100% din
+    /// regulile furnizorului. O a doua asociere spune ce document are deja.
+    /// </summary>
+    [Fact]
+    public async Task ClassifyingADocumentedPayment_KeepsTheDocument_AndBringsTheCategory()
+    {
+        (LedgerEntry payment, DeductibleExpense receipt) = await ArrPayment();
+        await new ClassifyBankEntryCommandHandler(_db, new FixedUser(_accountant))
+            .Handle(new ClassifyBankEntryCommand(payment.Id, BankClassification.Expense, false), CancellationToken.None);
+
+        (payment.ReconciliationStatus, payment.Category, payment.DeductiblePercent, payment.DeductibleAmount)
+            .ShouldBe((ReconciliationStatus.Matched, "TAXES_FEES", 100m, 416m));
+        (await Exceptions(2026)).Total.ShouldBe(0);
+
+        DeductibleExpense copy = UploadedExpense(416m, number: "ALT");
+        Error refused = (await ReviewExpense(copy, "Bank", payment.Id, amount: 416m, personal: 0m, approve: true)).Error;
+        (refused.Code, refused.Description).ShouldBe(("Expense.PaymentTaken", "Plata are deja un document: bon-combustibil.pdf."));
+        (await ReviewExpense(receipt, "Bank", payment.Id, amount: 416m, personal: 0m, approve: true)).IsSuccess.ShouldBeTrue();
+    }
+
+    /// <summary>Plățile rămase „fără document” deși îl au, fără categorie, se corectează la refacere.</summary>
+    [Fact]
+    public async Task Rebuild_FixesDocumentedPaymentsMarkedWithoutDocument()
+    {
+        (LedgerEntry payment, _) = await ArrPayment();
+        await _db.SaveChangesAsync();
+        await Rebuild();
+        (payment.ReconciliationStatus, payment.Category, payment.DeductibleAmount).ShouldBe((ReconciliationStatus.Matched, "TAXES_FEES", 416m));
+        (await RefExpenses()).ShouldBe(416m);
+    }
+
+    /// <summary>Starea din producție: document atașat, „fără document” și fără categorie.</summary>
+    private async Task<(LedgerEntry Payment, DeductibleExpense Receipt)> ArrPayment()
+    {
+        _db.ExpenseCategoryRules.Add(Category("TAXES_FEES", vehicle: false, DeductibilityType.Percent100, "AGENTIA TERITORIALA"));
+        DeductibleExpense receipt = UploadedExpense(416m);
+        Transaction(-416m, "A.R.R.Agentia Teritoriala Bucuresti", "Tranzactie efectuata prin George Banking", ExpenseDay);
+        await Import();
+        LedgerEntry payment = await _db.LedgerEntries.SingleAsync();
+        payment.SourceDocumentId = receipt.DocumentId;
+        payment.Category = null;
+        payment.ReconciliationStatus = ReconciliationStatus.Unmatched;
+        DeductibilityService.Resolve(payment, await LedgerSupport.RulesAsync(_db, _pfa, CancellationToken.None));
+        await _db.SaveChangesAsync();
+        return (payment, receipt);
+    }
+
+    /// <summary>Refuzul spune motivul; plata încă neclasificată devine cheltuială odată cu documentul.</summary>
+    [Fact]
+    public async Task LinkingABankPayment_ExplainsRefusals_AndAcceptsUnclassifiedPayments()
+    {
+        DeductibleExpense expense = UploadedExpense();
+        Transaction(-320m, "OMV PETROM", "Plată card", ExpenseDay);
+        await Import();
+        LedgerEntry bank = await _db.LedgerEntries.SingleAsync();
+        (await ReviewExpense(expense, "Bank", bank.Id, amount: 300m)).Error.Description.ShouldBe("Totalul documentului (300,00 lei) nu e suma plății (320,00 lei).");
+
+        BankClassifications.Propose(bank, BankClassification.TaxPayment);
+        await _db.SaveChangesAsync();
+        (await ReviewExpense(expense, "Bank", bank.Id)).Error.Code.ShouldBe("Expense.NotExpense");
+        (await ReviewExpense(expense, "Bank", bank.Id, approve: true)).IsSuccess.ShouldBeTrue();
+        (bank.TransactionType, bank.ProposedClassification, bank.DeductibleAmount).ShouldBe((LedgerTransactionType.Expense, (BankClassification?)null, 150m));
+    }
+
     [Fact]
     public void SupplierCuiReadAsBuyer_IsNotAnotherBuyer() =>
         ReceiptSplit.Confidence(OtherCui, "12345674", "FUEL", merchantCui: "RO42353105").ShouldBe(ReconciliationStatus.Matched);
