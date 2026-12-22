@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Application.Accounting;
 using Application.Accounting.Contracts;
 using Application.Accounting.Ledger;
 using Application.Expenses;
@@ -25,6 +27,19 @@ public sealed partial class LedgerTests
             new CreateManualLedgerEntryCommand(_pfa, new ManualLedgerEntryRequest(
                 ExpenseDay, "", "OMV PETROM", "Motorină", LedgerTransactionType.Expense, PaymentMethod.Cash, amount, "FUEL", "Bon pierdut")),
             CancellationToken.None)).Value.Id;
+
+    /// <summary>Numele pe care le trimite și le citește tabul „Cheltuieli” (<c>?view=UNLINKED</c>, <c>kind: "E_FACTURA"</c>).</summary>
+    [Theory]
+    [InlineData(LedgerView.Unlinked, "UNLINKED")]
+    [InlineData(LedgerView.Linked, "LINKED")]
+    [InlineData(LedgerView.Other, "OTHER")]
+    [InlineData(OpenDocumentKind.Document, "DOCUMENT")]
+    [InlineData(OpenDocumentKind.EFactura, "E_FACTURA")]
+    public void Expense_enums_use_the_names_the_frontend_knows(Enum value, string name)
+    {
+        JsonSerializer.Serialize(value, value.GetType(), AccountingJson.Options).ShouldBe($"\"{name}\"");
+        JsonSerializer.Deserialize($"\"{name}\"", value.GetType(), AccountingJson.Options).ShouldBe(value);
+    }
 
     [Fact]
     public async Task Every_movement_is_in_exactly_one_view()

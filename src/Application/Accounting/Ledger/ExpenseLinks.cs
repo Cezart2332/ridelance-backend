@@ -1,4 +1,5 @@
 using System.Linq.Expressions;
+using System.Text.Json.Serialization;
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
 using Domain.Accounting;
@@ -9,6 +10,7 @@ using SharedKernel;
 namespace Application.Accounting.Ledger;
 
 /// <summary>Părțile tabului „Cheltuieli”. Fiecare înregistrare e în exact una.</summary>
+[JsonConverter(typeof(UpperSnakeCaseEnumConverter<LedgerView>))]
 public enum LedgerView
 {
     /// <summary>Cheltuieli plătite care n-au încă documentul justificativ.</summary>
@@ -53,6 +55,7 @@ internal static class LedgerViews
 }
 
 /// <summary>De unde vine un document care încă așteaptă plata.</summary>
+[JsonConverter(typeof(UpperSnakeCaseEnumConverter<OpenDocumentKind>))]
 public enum OpenDocumentKind
 {
     /// <summary>Bonul sau factura încărcată din contabilitate.</summary>
