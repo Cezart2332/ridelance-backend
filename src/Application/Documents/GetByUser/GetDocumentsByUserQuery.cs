@@ -40,4 +40,10 @@ public sealed record DocumentSummary(
     /// <summary>Înlocuit (contractul unui mod de deținere părăsit, un act oficial reîncărcat): nu mai contează.</summary>
     bool IsSuperseded = false,
     /// <summary>Numărul documentului oficial, când îl are.</summary>
-    string? DocumentNumber = null);
+    string? DocumentNumber = null,
+    /// <summary>Plata pe care o justifică documentul în contabilitate.</summary>
+    DocumentExpense? Expense = null);
+
+/// <param name="Settled">Plata e luată în calcul: documentul nu mai e de verificat.</param>
+/// <param name="ReviewReason">De ce așteaptă plata un om, când nu e luată în calcul.</param>
+public sealed record DocumentExpense(Guid LedgerEntryId, DateOnly Date, decimal Amount, string? Supplier, bool Settled, string? ReviewReason);

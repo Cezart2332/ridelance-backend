@@ -158,7 +158,7 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
     }
 
     public async Task<Result> SavePaymentAsync(DeductibleExpense expense, string? method, DateOnly? paidOn,
-        Guid? bankId, string? category, decimal personal, string? number, string? reason, CancellationToken cancellationToken)
+        Guid? bankId, string? category, decimal personal, string? number, string? reason, bool approve, CancellationToken cancellationToken)
     {
         ExpenseDocument? existing = await db.ExpenseDocuments.SingleOrDefaultAsync(d => d.PfaRegistrationId == expense.PfaRegistrationId && d.DocumentId == expense.DocumentId, cancellationToken);
         LedgerEntry? entry = existing?.LedgerEntryId is {} entryId ? await db.LedgerEntries.SingleOrDefaultAsync(e => e.Id == entryId && e.PfaRegistrationId == expense.PfaRegistrationId, cancellationToken) : null;
@@ -318,7 +318,8 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         entry.Category = category;
         entry.PersonalAmount = personal;
         string? cui = await db.PfaRegistrations.Where(p => p.Id == expense.PfaRegistrationId).Select(p => p.Cui).SingleAsync(cancellationToken);
-        entry.ReconciliationStatus = ReceiptSplit.Confidence(buyerCui, cui, category);
+        bool approved = approve || await db.Documents.AnyAsync(d => d.Id == expense.DocumentId && d.Status == DocumentStatus.Verified, cancellationToken);
+        entry.ReconciliationStatus = ReceiptSplit.Confidence(buyerCui, cui, category, supplierCui, approved);
         entry.Description = LedgerSupport.Cut(expense.ItemName, LedgerSupport.DescriptionLength);
         entry.Counterparty = expense.SupplierName is null ? null : LedgerSupport.Cut(expense.SupplierName, LedgerSupport.CounterpartyLength);
         entry.DocumentLabel = LedgerSupport.Cut(number ?? expense.ItemName, LedgerSupport.DocumentLabelLength);

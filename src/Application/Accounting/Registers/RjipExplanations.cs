@@ -28,6 +28,9 @@ public enum RegisterExceptionKind
     /// sau card personal). Până la răspuns nu intră în RJIP (plan registre §3.4).
     /// </summary>
     PaymentUnknown = 7,
+
+    /// <summary>Plata are categorie și document, dar documentul cere aprobarea unui om (alt CUI de client, respins).</summary>
+    DocumentToReview = 8,
 }
 
 /// <summary>Tranzacția bancară a unei înregistrări: referința de la provider și textul brut al băncii.</summary>
@@ -115,6 +118,7 @@ internal static class RjipExplanations
         return entry.ReconciliationStatus switch
         {
             ReconciliationStatus.NeedsReview when entry.ProposedClassification is { } proposal && BankClassifications.IsTransfer(proposal) => RegisterExceptionKind.TransferToConfirm,
+            ReconciliationStatus.NeedsReview when entry is { TransactionType: LedgerTransactionType.Expense, Category: not null, SourceDocumentId: not null } => RegisterExceptionKind.DocumentToReview,
             ReconciliationStatus.NeedsReview => entry.Amount > 0 ? RegisterExceptionKind.UnidentifiedIncome : RegisterExceptionKind.UnclassifiedPayment,
             ReconciliationStatus.Unmatched => RegisterExceptionKind.MissingDocument,
             _ => null,
@@ -139,7 +143,7 @@ internal static class RjipExplanations
                 : entry.Description;
         }
 
-        if (entry.ReconciliationStatus == ReconciliationStatus.NeedsReview)
+        if (entry.ReconciliationStatus == ReconciliationStatus.NeedsReview && ExceptionOf(entry) != RegisterExceptionKind.DocumentToReview)
         {
             string state = entry.ProposedClassification is null ? "neidentificată" : "neclasificată";
             return entry.Amount > 0 ? $"Încasare {state}" : $"Plată {state}";

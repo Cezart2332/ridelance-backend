@@ -516,7 +516,7 @@ public static class DocumentPayments
         payment.Category ??= DeductibilityService.Classify(rules.Categories, document.Date!.Value, document.Merchant)?.Category;
         payment.DocumentDate = document.Date == payment.Date ? null : document.Date;
         payment.ProposedClassification = null;
-        payment.ReconciliationStatus = ReceiptSplit.Confidence(document.BeneficiaryCui, pfaCui, payment.Category);
+        payment.ReconciliationStatus = ReceiptSplit.Confidence(document.BeneficiaryCui, pfaCui, payment.Category, document.MerchantCui);
         if (payment.Status == LedgerEntryStatus.NeedsReview && payment.Category is not null)
         {
             payment.Status = LedgerEntryStatus.AutoImported;

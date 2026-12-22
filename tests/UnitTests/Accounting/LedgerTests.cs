@@ -711,7 +711,8 @@ public sealed partial class LedgerTests : IDisposable
     [InlineData("RO 12345674", "FUEL", ReconciliationStatus.Matched)]
     [InlineData(null, "FUEL", ReconciliationStatus.Matched)] // R32, categorie clară
     [InlineData(null, null, ReconciliationStatus.NeedsReview)] // R32, categorie ambiguă
-    [InlineData("99999999", "FUEL", ReconciliationStatus.NeedsReview)] // R33
+    [InlineData("42353105", "FUEL", ReconciliationStatus.NeedsReview)] // R33
+    [InlineData("42353106", "FUEL", ReconciliationStatus.Matched)] // cifra de control nu iese: citit greșit, ca și cum n-ar fi
     public void R31_R32_R33_TheBuyersCuiDecidesHowSureTheDocumentIs(string? buyer, string? category, ReconciliationStatus expected) =>
         ReceiptSplit.Confidence(buyer, "12345674", category).ShouldBe(expected);
 

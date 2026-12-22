@@ -1,5 +1,6 @@
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
+using Application.Accounting.Ledger;
 using Application.Admin.Srl;
 using Domain.Cars;
 using Domain.Documents;
@@ -52,6 +53,14 @@ internal sealed class GetAdminOverviewQueryHandler(IApplicationDbContext context
             .Include(p => p.User)
             .Include(p => p.Documents)
             .ToListAsync(cancellationToken);
+
+        // Documentele care justifică deja o plată luată în calcul nu mai sunt de verificat.
+        IQueryable<Guid> settledIds = DocumentReviews.SettledDocumentIds(context);
+        HashSet<Guid> settledDocuments = [.. await context.Documents
+            .AsNoTracking()
+            .Where(d => d.Status == DocumentStatus.Pending && settledIds.Contains(d.Id))
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken)];
 
         ApplyPreSubscriptionFilters(query.Filters, payments, serviceOrders, cars, leads, pfas);
 
@@ -122,7 +131,8 @@ internal sealed class GetAdminOverviewQueryHandler(IApplicationDbContext context
                 p,
                 latestSubscriptions.GetValueOrDefault(p.UserId),
                 currentMonthIncomes.FirstOrDefault(i => i.PfaRegistrationId == p.Id),
-                LatestActivity(p.User.LastActivityAtUtc, lastActivityByUserId.GetValueOrDefault(p.UserId))))
+                LatestActivity(p.User.LastActivityAtUtc, lastActivityByUserId.GetValueOrDefault(p.UserId)),
+                settledDocuments))
             .ToList();
 
         // Conturile închise rămân în baza de date, dar nu mai sunt clienți activi sau inactivi.
@@ -351,7 +361,8 @@ internal sealed class GetAdminOverviewQueryHandler(IApplicationDbContext context
         PfaRegistration pfa,
         UserSubscription? subscription,
         PfaMonthlyIncome? currentMonthIncome,
-        DateTime? lastActivityAtUtc) =>
+        DateTime? lastActivityAtUtc,
+        IReadOnlySet<Guid> settledDocuments) =>
         new(
             pfa.Id,
             pfa.UserId,
@@ -363,7 +374,7 @@ internal sealed class GetAdminOverviewQueryHandler(IApplicationDbContext context
             SubscriptionStatusLabel(subscription),
             CustomerAge(pfa.CreatedAtUtc),
             AccountStatus(pfa.Status, subscription?.Status),
-            CurrentMonthStatus(currentMonthIncome, pfa.Documents),
+            CurrentMonthStatus(currentMonthIncome, [.. pfa.Documents.Where(d => !settledDocuments.Contains(d.Id))]),
             lastActivityAtUtc is null ? "Fără activitate" : RelativeTime(lastActivityAtUtc.Value),
             lastActivityAtUtc);
 

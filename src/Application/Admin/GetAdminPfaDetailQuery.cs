@@ -1,5 +1,6 @@
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
+using Application.Accounting.Ledger;
 using Domain.Documents;
 using Domain.Payments;
 using Domain.PfaRegistrations;
@@ -34,6 +35,14 @@ internal sealed class GetAdminPfaDetailQueryHandler(IApplicationDbContext contex
                     Error.NotFound("Pfa.NotFound", "Înregistrarea PFA nu a fost găsită."))
                 : account;
         }
+
+        // Documentele care justifică deja o plată luată în calcul nu mai sunt de verificat.
+        IQueryable<Guid> settledIds = DocumentReviews.SettledDocumentIds(context);
+        List<Guid> settled = await context.Documents.AsNoTracking()
+            .Where(d => d.PfaRegistrationId == pfa.Id && d.Status == DocumentStatus.Pending && settledIds.Contains(d.Id))
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken);
+        List<Document> unsettled = [.. pfa.Documents.Where(d => !settled.Contains(d.Id))];
 
         UserSubscription? subscription = await context.UserSubscriptions
             .AsNoTracking()
@@ -111,7 +120,7 @@ internal sealed class GetAdminPfaDetailQueryHandler(IApplicationDbContext contex
             AdminBillingLabels.PlanLabel(subscription?.Plan),
             GetAdminOverviewQueryHandler.SubscriptionStatusLabel(subscription),
             pfa.RegistrationType.ToString(),
-            GetAdminOverviewQueryHandler.CurrentMonthStatus(currentMonthIncome, pfa.Documents),
+            GetAdminOverviewQueryHandler.CurrentMonthStatus(currentMonthIncome, unsettled),
             lastActivityAtUtc is null ? "Fără activitate" : GetAdminOverviewQueryHandler.RelativeTime(lastActivityAtUtc.Value),
             priceBani,
             subscription?.CreatedAtUtc,
@@ -122,7 +131,7 @@ internal sealed class GetAdminPfaDetailQueryHandler(IApplicationDbContext contex
             GetAdminOverviewQueryHandler.CustomerAge(pfa.CreatedAtUtc),
             lastProcessedMonth,
             pfa.Documents.Count(d => d.Status == DocumentStatus.Rejected),
-            pfa.Documents.Count(d => d.Status == DocumentStatus.Pending),
+            unsettled.Count(d => d.Status == DocumentStatus.Pending),
             internalNote,
             logs,
             subscription?.BcrDiscountRequestedAtUtc is not null,

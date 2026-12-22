@@ -1,5 +1,7 @@
 using Application.Abstractions.Data;
 using Application.Abstractions.Messaging;
+using Application.Accounting.Ledger;
+using Domain.Accounting;
 using Domain.Documents;
 using Microsoft.EntityFrameworkCore;
 using SharedKernel;
@@ -37,9 +39,30 @@ internal sealed class GetDocumentsByUserQueryHandler(IApplicationDbContext conte
                 // Ultima proiecție: EF o evaluează în proces, deci împărțirea pe rânduri e permisă.
                 AiVerification.ReviewReasons.Split(d.AiSuspicionReasons),
                 d.IsSuperseded,
-                d.DocumentNumber))
+                d.DocumentNumber,
+                null))
             .ToListAsync(cancellationToken);
 
-        return documents;
+        List<LedgerEntry> payments = await context.LedgerEntries
+            .AsNoTracking()
+            .Where(e => e.SourceDocumentId != null && e.Amount != 0 && e.StornoOfEntryId == null &&
+                        context.Documents.Any(d => d.Id == e.SourceDocumentId && d.UserId == query.UserId))
+            .OrderBy(e => e.Date)
+            .ToListAsync(cancellationToken);
+        if (payments.Count == 0)
+        {
+            return documents;
+        }
+
+        IReadOnlyDictionary<Guid, string> reasons = await DocumentReviews.ReasonsAsync(context, payments, cancellationToken);
+        ILookup<Guid, LedgerEntry> byDocument = payments.ToLookup(e => e.SourceDocumentId!.Value);
+        return documents.Select(document => byDocument[document.Id].FirstOrDefault() is { } payment
+            ? document with
+            {
+                Expense = new DocumentExpense(
+                    payment.Id, payment.Date, payment.Amount, payment.Counterparty,
+                    payment.ReconciliationStatus is ReconciliationStatus.Matched or ReconciliationStatus.Partial, reasons.GetValueOrDefault(payment.Id)),
+            }
+            : document).ToList();
     }
 }

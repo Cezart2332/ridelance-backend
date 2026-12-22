@@ -75,10 +75,13 @@ internal sealed class GetContabilStatsQueryHandler(
             DocumentCategory.Cheltuiala
         };
 
+        // Documentul care justifică deja o plată luată în calcul nu mai e de verificat.
+        IQueryable<Guid> settled = Accounting.Ledger.DocumentReviews.SettledDocumentIds(context);
         int docsToVerify = await context.Documents
             .Where(d => context.PfaRegistrations.Any(p => p.UserId == d.UserId && p.AssignedContabilId == accountantId)
                 && categories.Contains(d.Category)
-                && d.Status == DocumentStatus.Pending)
+                && d.Status == DocumentStatus.Pending
+                && !settled.Contains(d.Id))
             .CountAsync(cancellationToken);
 
         // 3. Get all assigned PFAs
@@ -95,7 +98,7 @@ internal sealed class GetContabilStatsQueryHandler(
         // Get all documents uploaded in the current month for these clients
         var monthDocs = (await context.Documents
             .Where(d => clientUserIds.Contains(d.UserId) && d.UploadedAtUtc >= monthStartUtc && d.UploadedAtUtc < monthEndUtc)
-            .Select(d => new { d.UserId, d.Category, d.Status })
+            .Select(d => new { d.UserId, d.Category, Status = d.Status == DocumentStatus.Pending && settled.Contains(d.Id) ? DocumentStatus.Verified : d.Status })
             .ToListAsync(cancellationToken))
             .Select(d => (d.UserId, d.Category, d.Status))
             .ToList();

@@ -31,6 +31,7 @@ public sealed record PaymentOptionDto(Guid LedgerEntryId, DateOnly Date, string?
 /// <param name="CanApplyToSimilar">Are contrapartidă recunoscută (nume sau IBAN): se poate salva regula.</param>
 /// <param name="Reason">Motivul concret pentru care rândul n-a putut fi rezolvat automat.</param>
 /// <param name="Invoices">La <see cref="RegisterExceptionKind.InvoiceToChoose"/>: facturile dintre care se alege.</param>
+/// <param name="DocumentId">La <see cref="RegisterExceptionKind.DocumentToReview"/>: documentul de aprobat.</param>
 public sealed record RegisterExceptionItemDto(
     Guid LedgerEntryId,
     DateOnly Date,
@@ -43,7 +44,8 @@ public sealed record RegisterExceptionItemDto(
     IReadOnlyList<InvoiceOptionDto>? Invoices = null,
     IReadOnlyList<DocumentOptionDto>? Documents = null,
     Guid? ExpenseDocumentId = null,
-    IReadOnlyList<PaymentOptionDto>? Payments = null);
+    IReadOnlyList<PaymentOptionDto>? Payments = null,
+    Guid? DocumentId = null);
 
 public sealed record RegisterExceptionGroupDto(RegisterExceptionKind Kind, string Label, IReadOnlyList<RegisterExceptionItemDto> Items);
 
@@ -61,6 +63,7 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
         (RegisterExceptionKind.InvoiceToChoose, "Factură de ales"),
         (RegisterExceptionKind.DocumentToChoose, "Bon de ales"),
         (RegisterExceptionKind.PaymentUnknown, "Cum a fost plătit?"),
+        (RegisterExceptionKind.DocumentToReview, "Document de aprobat"),
         (RegisterExceptionKind.UnidentifiedIncome, "Încasări neidentificate"),
         (RegisterExceptionKind.UnclassifiedPayment, "Plăți neclasificate"),
         (RegisterExceptionKind.TransferToConfirm, "Transferuri de confirmat"),
@@ -92,6 +95,10 @@ internal sealed class GetRegisterExceptionsQueryHandler(IApplicationDbContext db
             .OrderBy(pair => pair.Entry.Date)
             .Select(pair => (pair.Kind!.Value, Item(pair.Entry, pair.Kind!.Value, transactions.GetValueOrDefault(pair.Entry.BankTransactionId ?? Guid.Empty),
                 choices.GetValueOrDefault(pair.Entry.Id), receipts.GetValueOrDefault(pair.Entry.Id))))];
+        IReadOnlyDictionary<Guid, string> reviews = await DocumentReviews.ReasonsAsync(db, entries, cancellationToken);
+        items = [.. items.Select(i => i.Kind == RegisterExceptionKind.DocumentToReview && reviews.TryGetValue(i.Item.LedgerEntryId, out string? why)
+            ? (i.Kind, i.Item with { Reason = why, Options = [], CanApplyToSimilar = false, DocumentId = entries.First(e => e.Id == i.Item.LedgerEntryId).SourceDocumentId })
+            : i)];
         items.AddRange(unpaid.Select(u => (RegisterExceptionKind.PaymentUnknown, Unpaid(u))));
 
         List<RegisterExceptionGroupDto> groups = [.. Order

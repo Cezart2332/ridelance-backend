@@ -157,7 +157,7 @@ internal sealed class UpdateDeductibleExpenseCommandHandler(
         if (command.Confirm)
         {
             Result saved = await accounting.SavePaymentAsync(expense, command.PaymentMethod, command.PaymentDate,
-                command.LedgerEntryId, command.AccountingCategory, command.PersonalAmount, command.DocumentNumber, command.Reason, cancellationToken);
+                command.LedgerEntryId, command.AccountingCategory, command.PersonalAmount, command.DocumentNumber, command.Reason, command.ApproveDocument, cancellationToken);
             if (saved.IsFailure)
             {
                 return Result.Failure<DeductibleExpenseResponse>(saved.Error);

@@ -6,6 +6,7 @@ using Application.Abstractions.Messaging;
 using Application.Accounting.Contracts;
 using Application.Accounting.Documents;
 using Domain.Accounting;
+using Domain.PfaRegistrations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SharedKernel;
@@ -38,17 +39,31 @@ public static class ReceiptSplit
 
     /// <summary>
     /// Cât de sigur e documentul pentru calculul fiscal (R31–R33): CUI-ul PFA-ului pe bon = sigur; fără CUI,
-    /// după natura cheltuielii (fără categorie = de verificat); alt CUI = de verificat, nu intră în calcul.
+    /// după natura cheltuielii (fără categorie = de verificat); alt CUI = de verificat, nu intră în calcul
+    /// până îl aprobă un om (<paramref name="approved"/>).
     /// </summary>
-    public static ReconciliationStatus Confidence(string? beneficiaryCui, string? pfaCui, string? category)
+    public static ReconciliationStatus Confidence(string? beneficiaryCui, string? pfaCui, string? category, string? merchantCui = null, bool approved = false)
     {
         string buyer = Digits(beneficiaryCui);
-        if (buyer.Length > 0)
+        if (buyer.Length > 0 && buyer == Digits(pfaCui))
         {
-            return buyer == Digits(pfaCui) ? ReconciliationStatus.Matched : ReconciliationStatus.NeedsReview;
+            return ReconciliationStatus.Matched;
         }
 
-        return category is null ? ReconciliationStatus.NeedsReview : ReconciliationStatus.Matched;
+        return category is null || !approved && OtherBuyer(beneficiaryCui, pfaCui, merchantCui) is not null
+            ? ReconciliationStatus.NeedsReview
+            : ReconciliationStatus.Matched;
+    }
+
+    /// <summary>
+    /// CUI-ul altui cumpărător, citit de pe document; null când nu e dovedit altul: cifra de control nu iese
+    /// (citit greșit), e chiar CUI-ul furnizorului sau PFA-ul n-are încă CUI-ul în profil.
+    /// </summary>
+    public static string? OtherBuyer(string? beneficiaryCui, string? pfaCui, string? merchantCui)
+    {
+        string buyer = Digits(beneficiaryCui);
+        string own = Digits(pfaCui);
+        return own.Length == 0 || buyer == own || buyer == Digits(merchantCui) || !CuiValidator.Validate(buyer).IsValid ? null : buyer;
     }
 
     public static string Digits(string? value) => new([.. (value ?? string.Empty).Where(char.IsAsciiDigit)]);
@@ -174,7 +189,7 @@ internal sealed class ConfirmExpenseDocumentCommandHandler(IApplicationDbContext
         entry.Category = command.Category
             ?? entry.Category
             ?? DeductibilityService.Classify(rules.Categories, date, document.Merchant)?.Category;
-        entry.ReconciliationStatus = ReceiptSplit.Confidence(document.BeneficiaryCui, pfaCui, entry.Category);
+        entry.ReconciliationStatus = ReceiptSplit.Confidence(document.BeneficiaryCui, pfaCui, entry.Category, document.MerchantCui);
         DeductibilityService.Resolve(entry, rules);
         document.LedgerEntryId = entry.Id;
 

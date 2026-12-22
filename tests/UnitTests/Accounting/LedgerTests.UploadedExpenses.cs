@@ -1,8 +1,11 @@
 using Application.Accounting;
+using Application.Accounting.Contracts;
 using Application.Accounting.FiscalRegister;
 using Application.Accounting.Ledger;
 using Application.Accounting.Months;
 using Application.Accounting.Registers;
+using Application.Documents.GetByUser;
+using Application.Documents.UpdateStatus;
 using Application.Expenses;
 using Application.Expenses.Update;
 using Domain.Accounting;
@@ -152,10 +155,102 @@ public sealed partial class LedgerTests
     [Fact]
     public async Task BuyerCuiMismatch_RemainsInReview_AndIsExcludedFromREF()
     {
-        DeductibleExpense expense = UploadedExpense(buyer: "87654321");
+        DeductibleExpense expense = UploadedExpense(buyer: OtherCui);
         (await ReviewExpense(expense)).IsSuccess.ShouldBeTrue();
         (await _db.LedgerEntries.SingleAsync()).ReconciliationStatus.ShouldBe(ReconciliationStatus.NeedsReview);
-        (await new GetRefQueryHandler(_db).Handle(new GetRefQuery(_pfa, 2026), CancellationToken.None)).Value.Rows[1].Value.ShouldBe(0m);
+        (await RefExpenses()).ShouldBe(0m);
+
+        // Motivul se vede: în tabul Cheltuieli, la „De rezolvat” și în tabul Documente.
+        const string why = "Pe document e CUI-ul de client 42353105, al PFA-ului e 12345674.";
+        LedgerEntryDto row = (await new ListLedgerQueryHandler(_db).Handle(new ListLedgerQuery(_pfa, null, null, null, null, null, View: LedgerView.Linked), CancellationToken.None)).Value.Items.Single();
+        (row.Exception, row.RefDeductibleAmount, row.ReviewReason).ShouldBe((RegisterExceptionKind.DocumentToReview, 0m, why));
+        RegisterExceptionGroupDto group = (await Exceptions(2026)).Groups.Single();
+        group.Kind.ShouldBe(RegisterExceptionKind.DocumentToReview);
+        (group.Items.Single().Reason, group.Items.Single().DocumentId).ShouldBe((why, expense.DocumentId));
+        DocumentExpense linked = (await UserDocument(expense)).Expense.ShouldNotBeNull();
+        (linked.LedgerEntryId, linked.Settled, linked.ReviewReason).ShouldBe((row.Id, false, why));
+    }
+
+    private const string OtherCui = "42353105";
+
+    private async Task<decimal> RefExpenses() =>
+        (await new GetRefQueryHandler(_db).Handle(new GetRefQuery(_pfa, 2026), CancellationToken.None)).Value.Rows[1].Value;
+
+    private async Task<DocumentSummary> UserDocument(DeductibleExpense expense) =>
+        (await new GetDocumentsByUserQueryHandler(_db).Handle(new GetDocumentsByUserQuery(_user), CancellationToken.None)).Value.Single(d => d.Id == expense.DocumentId);
+
+    private Task<Result> SetStatus(DeductibleExpense expense, DocumentStatus status) =>
+        new UpdateDocumentStatusCommandHandler(_db, null!, null!, null!, null!, null!)
+            .Handle(new UpdateDocumentStatusCommand(expense.DocumentId, _accountant, status), CancellationToken.None);
+
+    /// <summary>R33 „până la revizuire”: aprobarea din fișa cheltuielii, cu alt CUI pe bon, o aduce în REF.</summary>
+    [Fact]
+    public async Task BuyerCuiMismatch_ApprovedByAccountant_CountsInREF_AndStaysCountedAfterCorrections()
+    {
+        DeductibleExpense expense = UploadedExpense(buyer: OtherCui);
+        (await ReviewExpense(expense, approve: true)).IsSuccess.ShouldBeTrue();
+        (await RefExpenses()).ShouldBe(150m);
+        (await ReviewExpense(expense, personal: 0m, reason: "Fără articole personale")).IsSuccess.ShouldBeTrue();
+        (await RefExpenses()).ShouldBe(160m);
+    }
+
+    /// <summary>Aceeași aprobare din tabul Documente; respingerea scoate cheltuiala din calcul.</summary>
+    [Fact]
+    public async Task ApprovingFromDocuments_CountsTheExpense_RejectingHoldsIt()
+    {
+        DeductibleExpense expense = UploadedExpense(buyer: OtherCui);
+        (await ReviewExpense(expense)).IsSuccess.ShouldBeTrue();
+
+        (await SetStatus(expense, DocumentStatus.Verified)).IsSuccess.ShouldBeTrue();
+        (await RefExpenses()).ShouldBe(150m);
+        (await UserDocument(expense)).Expense!.Settled.ShouldBeTrue();
+
+        LedgerEntry entry = await _db.LedgerEntries.SingleAsync();
+        (entry.ReconciliationStatus, entry.Status) = (ReconciliationStatus.NeedsReview, LedgerEntryStatus.NeedsReview);
+        (await _db.Documents.SingleAsync(d => d.Id == expense.DocumentId)).Status = DocumentStatus.Rejected;
+        await _db.SaveChangesAsync();
+        (await RefExpenses()).ShouldBe(0m);
+        (await UserDocument(expense)).Expense!.ReviewReason.ShouldBe("Document respins.");
+    }
+
+    /// <summary>CUI citit greșit, CUI-ul furnizorului luat drept client sau PFA fără CUI: nu sunt „alt cumpărător”.</summary>
+    [Theory]
+    [InlineData("42353106", "12345674")]
+    [InlineData("42353105", null)]
+    [InlineData("42353105", "")]
+    public async Task UnprovenOtherBuyer_CountsNormally(string buyer, string? pfaCui)
+    {
+        DeductibleExpense expense = UploadedExpense(buyer: buyer);
+        (await _db.PfaRegistrations.SingleAsync(p => p.Id == _pfa)).Cui = pfaCui;
+        await _db.SaveChangesAsync();
+        (await ReviewExpense(expense)).IsSuccess.ShouldBeTrue();
+        (await RefExpenses()).ShouldBe(150m);
+        // Neaprobat, dar asociat și luat în calcul: nu mai e de verificat.
+        DocumentSummary document = await UserDocument(expense);
+        (document.Status, document.Expense!.Settled, document.Expense.ReviewReason).ShouldBe(("Pending", true, (string?)null));
+        (await DocumentReviews.SettledDocumentIds(_db).ToListAsync()).ShouldBe([expense.DocumentId]);
+    }
+
+    [Fact]
+    public void SupplierCuiReadAsBuyer_IsNotAnotherBuyer() =>
+        ReceiptSplit.Confidence(OtherCui, "12345674", "FUEL", merchantCui: "RO42353105").ShouldBe(ReconciliationStatus.Matched);
+
+    /// <summary>Cheltuielile rămase cu 0 de la versiunile vechi se corectează la refacere; alt CUI, dovedit, rămâne de verificat.</summary>
+    [Theory]
+    [InlineData("42353106", DocumentStatus.Pending, true)]
+    [InlineData(OtherCui, DocumentStatus.Verified, true)]
+    [InlineData(OtherCui, DocumentStatus.Pending, false)]
+    [InlineData(null, DocumentStatus.Rejected, false)]
+    public async Task Rebuild_ReleasesExpensesHeldWithoutReason(string? buyer, DocumentStatus status, bool counted)
+    {
+        DeductibleExpense expense = UploadedExpense(buyer: buyer);
+        (await ReviewExpense(expense)).IsSuccess.ShouldBeTrue();
+        LedgerEntry entry = await _db.LedgerEntries.SingleAsync();
+        (entry.ReconciliationStatus, entry.Status) = (ReconciliationStatus.NeedsReview, LedgerEntryStatus.NeedsReview);
+        (await _db.Documents.SingleAsync(d => d.Id == expense.DocumentId)).Status = status;
+        await _db.SaveChangesAsync();
+        await Rebuild();
+        (await RefExpenses()).ShouldBe(counted ? 150m : 0m);
     }
 
     [Fact]

@@ -45,7 +45,9 @@ internal sealed class UpdateDocumentStatusCommandHandler(
             return Result.Failure(DocumentErrors.AccessDenied);
         }
 
-        if (document.Category == DocumentCategory.Cheltuiala && document.PfaRegistrationId is {} pfaId)
+        // Bonul încărcat de client sau din contabilitate.
+        if (document.PfaRegistrationId is {} pfaId && (document.Category == DocumentCategory.Cheltuiala ||
+            await context.ExpenseDocuments.AnyAsync(d => d.PfaRegistrationId == pfaId && d.DocumentId == document.Id, cancellationToken)))
         {
             if (user.Role == UserRole.Contabil && !await context.PfaRegistrations.AnyAsync(p => p.Id == pfaId && p.AssignedContabilId == user.Id, cancellationToken))
             {
@@ -68,7 +70,8 @@ internal sealed class UpdateDocumentStatusCommandHandler(
                 {
                     ExpenseDocument? source = await context.ExpenseDocuments.SingleOrDefaultAsync(d => d.PfaRegistrationId == pfaId && d.DocumentId == document.Id, cancellationToken);
                     string? cui = await context.PfaRegistrations.Where(p => p.Id == pfaId).Select(p => p.Cui).SingleAsync(cancellationToken);
-                    payment.ReconciliationStatus = ReceiptSplit.Confidence(source?.BeneficiaryCui, cui, payment.Category);
+                    // Omul a văzut documentul: și cu alt CUI de client pe el, cheltuiala intră în calcul (R33).
+                    payment.ReconciliationStatus = ReceiptSplit.Confidence(source?.BeneficiaryCui, cui, payment.Category, source?.MerchantCui, approved: true);
                     payment.Status = payment.ReconciliationStatus == ReconciliationStatus.Matched ? LedgerEntryStatus.Verified : LedgerEntryStatus.NeedsReview;
                 }
             }
