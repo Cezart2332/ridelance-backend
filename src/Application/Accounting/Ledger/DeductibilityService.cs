@@ -40,6 +40,12 @@ public sealed record LedgerRules(
 public static class DeductibilityService
 {
     public const string NonRecoverableVatCategory = "NON_RECOVERABLE_VAT";
+
+    /// <summary>Taxele și tarifele instituțiilor publice (A.R.R., R.A.R., primărie, ONRC).</summary>
+    public const string PublicFeeCategory = "TAXES_FEES";
+
+    /// <summary>Cea mai largă regulă („service”, „auto”): se încearcă ultima, după cele care știu furnizorul.</summary>
+    public const string CarServiceCategory = "CAR_SERVICE";
     private static readonly TimeSpan PatternTimeout = TimeSpan.FromMilliseconds(200);
 
     /// <summary>Categoria găsită după contrapartidă (sau detaliile plății), valabilă la <paramref name="date"/>.</summary>
@@ -53,7 +59,8 @@ public static class DeductibilityService
 
         return categories
             .Where(rule => rule.CounterpartyPattern is { Length: > 0 } && IsValidAt(rule, date))
-            .OrderBy(rule => rule.Category, StringComparer.Ordinal)
+            .OrderBy(rule => rule.Category == CarServiceCategory)
+            .ThenBy(rule => rule.Category, StringComparer.Ordinal)
             .FirstOrDefault(rule => Regex.IsMatch(haystack, rule.CounterpartyPattern!, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, PatternTimeout));
     }
 

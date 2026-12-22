@@ -263,6 +263,71 @@ public sealed partial class LedgerTests
         (await RefExpenses()).ShouldBe(416m);
     }
 
+    private const string ArrDetails = "Tranzactie efectuata prin George Banking -Platitor: ION POPESCU PFA; BCR BUCURESTI SECTOR 5" +
+        "-Beneficiar: A.R.R.Agentia Teritoriala Bucuresti;-Detalii: Plata Ion Popescu Persoana Fizica Autorizata";
+
+    private void DeliveredPatterns()
+    {
+        ExpenseCategoryRule service = _db.ExpenseCategoryRules.Local.SingleOrDefault(r => r.Category == "CAR_SERVICE") ?? _db.ExpenseCategoryRules.Single(r => r.Category == "CAR_SERVICE");
+        service.CounterpartyPattern = Infrastructure.Migrations.WholeWordCategoryPatterns.Patterns.Single(p => p.Category == "CAR_SERVICE").After;
+        _db.SaveChanges();
+    }
+
+    /// <summary>„Persoana Fizica Autorizata” din detaliile plății nu e „auto”: taxa A.R.R. nu e service.</summary>
+    [Theory]
+    [InlineData("A.R.R.Agentia Teritoriala Bucuresti", ArrDetails, "TAXES_FEES")]
+    [InlineData(null, ArrDetails, "TAXES_FEES")]
+    [InlineData("Registrul Auto Roman", "Agentia Teritoriala", "TAXES_FEES")]
+    [InlineData("ALFA CONSULT SRL", "Plata Ion Popescu Persoana Fizica Autorizata", null)]
+    [InlineData("AUTO SOFT", null, "CAR_SERVICE")]
+    [InlineData("MEGA AUTOSERVICE SRL", null, "CAR_SERVICE")]
+    [InlineData("OMV AUTO", null, "FUEL")]
+    public async Task CategoryPatterns_MatchTheSupplier_NotPartsOfWords(string? supplier, string? details, string? expected)
+    {
+        _db.ExpenseCategoryRules.Add(Category("TAXES_FEES", vehicle: false, DeductibilityType.Percent100, "AGENTIA TERITORIALA"));
+        DeliveredPatterns();
+        DeductibilityService.Classify(await _db.ExpenseCategoryRules.ToListAsync(), ExpenseDay, supplier, details)?.Category.ShouldBe(expected);
+        (DeductibilityService.Classify(await _db.ExpenseCategoryRules.ToListAsync(), ExpenseDay, supplier, details) is null).ShouldBe(expected is null);
+    }
+
+    /// <summary>Taxa A.R.R. aprobată ca „Service auto” (50%): refacerea o trece la taxe, 100%, cu fișa și regula învățată.</summary>
+    [Fact]
+    public async Task Rebuild_MovesPublicFeesOutOfCarService_EvenWhenApproved()
+    {
+        (LedgerEntry payment, DeductibleExpense receipt) = await ArrPayment();
+        receipt.SupplierName = payment.Counterparty;
+        (await ReviewExpense(receipt, "Bank", payment.Id, amount: 416m, personal: 0m, approve: true)).IsSuccess.ShouldBeTrue();
+        payment.Category = receipt.CatalogCategory = "CAR_SERVICE";
+        payment.Status = LedgerEntryStatus.Verified;
+        payment.Counterparty = "A.R.R.Agentia Teritoriala Bucuresti";
+        LedgerRules rules = await LedgerSupport.RulesAsync(_db, _pfa, CancellationToken.None);
+        DeductibilityService.Resolve(payment, rules);
+        payment.DeductibleAmount.ShouldBe(208m);
+        await SupplierCategories.LearnAsync(_db, payment, rules, _accountant, CancellationToken.None);
+        LedgerEntry service = LedgerSupport.New(_pfa, ExpenseDay, LedgerSource.Manual, "service", "Bon", "ALFA SERVICE SRL", "Revizie", LedgerTransactionType.Expense,
+            PaymentMethod.Cash, -100m, "RON", LedgerEntryStatus.Verified, new HashSet<string>());
+        service.Category = "CAR_SERVICE";
+        _db.LedgerEntries.Add(service);
+        await _db.SaveChangesAsync();
+
+        await Rebuild();
+        (payment.Category, payment.DeductiblePercent, payment.DeductibleAmount, payment.Status).ShouldBe(("TAXES_FEES", 100m, 416m, LedgerEntryStatus.Verified));
+        (receipt.CatalogCategory, receipt.DeductibleLabel).ShouldBe(("TAXES_FEES", "100%"));
+        (await _db.SupplierCategoryRules.SingleAsync()).Category.ShouldBe("TAXES_FEES");
+        service.Category.ShouldBe("CAR_SERVICE");
+    }
+
+    /// <summary>Formularul propune „Taxe și tarife” la A.R.R., orice categorie ar fi citit AI-ul.</summary>
+    [Fact]
+    public async Task Suggestion_ForAPublicInstitution_IsTaxesAndFees()
+    {
+        _db.ExpenseCategoryRules.Add(Category("TAXES_FEES", vehicle: false, DeductibilityType.Percent100, "AGENTIA TERITORIALA"));
+        DeductibleExpense receipt = UploadedExpense(416m);
+        (receipt.SupplierName, receipt.CatalogCategory) = ("A.R.R. Agentia Teritoriala Bucuresti", "Nedefinit");
+        await _db.SaveChangesAsync();
+        (await new ExpenseAccountingService(_db, new FixedUser(_accountant)).SuggestAsync(receipt, CancellationToken.None)).Category.ShouldBe("TAXES_FEES");
+    }
+
     /// <summary>Starea din producție: document atașat, „fără document” și fără categorie.</summary>
     private async Task<(LedgerEntry Payment, DeductibleExpense Receipt)> ArrPayment()
     {

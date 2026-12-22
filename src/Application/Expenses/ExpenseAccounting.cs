@@ -81,6 +81,12 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         {
             category = Read("expense_category");
         }
+
+        // Taxa la A.R.R. sau la primărie nu e „service”, orice ar propune citirea după articole.
+        if (CounterpartyRules.IsPublicFeeInstitution(supplier, null, new AccountingOptions()))
+        {
+            category = DeductibilityService.PublicFeeCategory;
+        }
         if (valid.Any(r => r.Category == expense.CatalogCategory))
         {
             category = expense.CatalogCategory;

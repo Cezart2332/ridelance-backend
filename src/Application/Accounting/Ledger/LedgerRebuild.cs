@@ -3,6 +3,7 @@ using Application.Abstractions.Messaging;
 using Domain.Accounting;
 using Domain.Banking;
 using Domain.Documents;
+using Domain.Expenses;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using SharedKernel;
@@ -20,7 +21,7 @@ public sealed record RebuildLedgerCommand(Guid PfaId) : ICommand<LedgerRebuildRe
     /// Versiunea regulilor. O refacere rulează o singură dată pe versiune și PFA; o versiune nouă (reguli
     /// noi) le reface din nou la următorul deploy.
     /// </summary>
-    public const string Version = "registre-ca-la-carte-v6";
+    public const string Version = "registre-ca-la-carte-v7";
 }
 
 /// <param name="Skipped">PFA-ul nu are registre ținute de noi (PFAlone) sau a fost deja refăcut cu această versiune.</param>
@@ -60,6 +61,7 @@ internal sealed class RebuildLedgerCommandHandler(
         }
 
         await ReleasePendingProposalsAsync(pfa.Id, cancellationToken);
+        await FixPublicFeesAsync(context, cancellationToken);
         int reclassified = await ReclassifyBankEntriesAsync(context, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);
 
@@ -97,6 +99,53 @@ internal sealed class RebuildLedgerCommandHandler(
             proposal.Accepted = false;
             proposal.ResolvedAtUtc = DateTime.UtcNow;
             AccountingAudit.Record(db, pfaId, nameof(LedgerMatchProposal), proposal.Id, "REBUILD_RELEASE", null, null, Version, null);
+        }
+    }
+
+    /// <summary>
+    /// Plățile la A.R.R., primărie, ONRC trecute „Service auto” pentru că în detalii scrie „Persoana Fizica
+    /// Autorizata”: categoria venea din formularul precompletat, deci se corectează și pe cele aprobate, cu
+    /// fișa documentului și cu ce s-a învățat pe furnizor.
+    /// </summary>
+    private async Task FixPublicFeesAsync(LedgerImportContext context, CancellationToken cancellationToken)
+    {
+        if (context.Rules.Categories.All(c => c.Category != DeductibilityService.PublicFeeCategory))
+        {
+            return;
+        }
+
+        List<SupplierCategoryRule> learned = await db.SupplierCategoryRules
+            .Where(r => r.PfaRegistrationId == context.PfaId && r.Category == DeductibilityService.CarServiceCategory)
+            .ToListAsync(cancellationToken);
+        foreach (SupplierCategoryRule rule in learned.Where(r => CounterpartyRules.IsPublicFeeInstitution(r.NameKey, null, context.Options)))
+        {
+            rule.Category = DeductibilityService.PublicFeeCategory;
+        }
+
+        List<string> closed = [.. context.ClosedPeriods];
+        List<LedgerEntry> entries = await db.LedgerEntries
+            .Where(e => e.PfaRegistrationId == context.PfaId && e.TransactionType == LedgerTransactionType.Expense &&
+                        e.Category == DeductibilityService.CarServiceCategory && e.Amount != 0 && e.Status != LedgerEntryStatus.Locked &&
+                        !e.ClosedPeriodFlag && !closed.Contains(e.AccountingPeriod) && e.StornoOfEntryId == null && e.CorrectsEntryId == null)
+            .ToListAsync(cancellationToken);
+        entries.RemoveAll(e => !CounterpartyRules.IsPublicFeeInstitution(e.Counterparty, e.Description, context.Options));
+        List<Guid> documents = [.. entries.Select(e => e.SourceDocumentId).OfType<Guid>()];
+        List<DeductibleExpense> sheets = await db.DeductibleExpenses
+            .Where(e => e.PfaRegistrationId == context.PfaId && documents.Contains(e.DocumentId))
+            .ToListAsync(cancellationToken);
+        foreach (LedgerEntry entry in entries)
+        {
+            var before = new { entry.Category, entry.DeductiblePercent, entry.DeductibleAmount };
+            entry.Category = DeductibilityService.PublicFeeCategory;
+            DeductibilityService.Resolve(entry, context.Rules);
+            foreach (DeductibleExpense sheet in sheets.Where(s => s.DocumentId == entry.SourceDocumentId))
+            {
+                sheet.CatalogCategory = DeductibilityService.PublicFeeCategory;
+                sheet.DeductibleLabel = $"{entry.DeductiblePercent:0.##}%";
+            }
+
+            AccountingAudit.Record(db, context.PfaId, nameof(LedgerEntry), entry.Id, "REBUILD_RECLASSIFY", before,
+                new { entry.Category, entry.DeductiblePercent, entry.DeductibleAmount }, Version, null);
         }
     }
 
