@@ -58,13 +58,20 @@ public sealed record PfaTaxReserveResponse(
 /// RIDElance. Zero înseamnă că totul e validat. Cifra există ca profitul să nu pară mai sigur
 /// decât e: suma contează deja, dar nu a trecut încă pe la un om.
 /// </param>
+/// <param name="EstimatedTaxes">Toate taxele perioadei: <paramref name="AnnualTaxes"/> + <paramref name="MonthlyTaxes"/>.</param>
+/// <param name="AnnualTaxes">CAS, CASS și impozitul pe venit: partea perioadei, mereu estimare.</param>
+/// <param name="MonthlyTaxes">TVA pe comision și impozitul nerezidenților.</param>
+/// <param name="MonthlyTaxesReal">Sumele lunare vin toate din declarații sau rapoarte, nu din estimare.</param>
 public sealed record PfaRealProfitResponse(
     decimal NetEarnings,
     decimal DeductibleExpenses,
     decimal EstimatedTaxes,
     decimal Value,
     decimal? RetentionRatio,
-    decimal ExpensesAwaitingReview);
+    decimal ExpensesAwaitingReview,
+    decimal? AnnualTaxes = null,
+    decimal? MonthlyTaxes = null,
+    bool MonthlyTaxesReal = false);
 
 public sealed record PfaPlatformSplitResponse(
     string Platform,
@@ -102,7 +109,10 @@ public sealed record PfaRealProfitPointResponse(
     decimal NetEarnings,
     decimal DeductibleExpenses,
     decimal EstimatedTaxes,
-    decimal Value);
+    decimal Value,
+    decimal? AnnualTaxes = null,
+    decimal? MonthlyTaxes = null,
+    bool MonthlyTaxesReal = false);
 
 public sealed record PfaDashboardSeriesResponse(
     List<PfaNetEarningsPointResponse> NetEarnings,
@@ -417,15 +427,24 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
         }
 
         // Profil confirmat: taxele vin din motorul de taxe estimate, nu din procente generice.
-        decimal? taxShare = await TaxShareToDateAsync(pfa!.Id, fiscalYear, cancellationToken);
-        return WithEngineTaxes(response, taxShare);
+        DateOnly today = FiscalEstimates.EstimatedTaxesMapping.Today();
+        EngineTaxes? taxes = await TaxesToDateAsync(pfa!.Id, fiscalYear, today, cancellationToken);
+        return WithEngineTaxes(response, taxes, platform == "all" && payment == "all" && IsWholeMonths(period, today));
     }
+
+    /// <summary>Taxele anului până azi: anualele și lunarele pe leu de net, plus tabelul lunilor.</summary>
+    private sealed record EngineTaxes(decimal AnnualRate, decimal MonthlyRate, FiscalEstimates.MonthlyTaxesResponse? Monthly);
+
+    /// <summary>Luni întregi din același an, sau până în ziua de azi: taxele lunare se citesc din luni, nu se alocă.</summary>
+    internal static bool IsWholeMonths(PfaDashboardPeriod period, DateOnly today) =>
+        period.From.Day == 1 && period.From.Year == period.To.Year &&
+        (period.To >= today || period.To.Day == DateTime.DaysInMonth(period.To.Year, period.To.Month));
 
     /// <summary>
     /// Taxele la ce s-a încasat până azi (coloana „Până azi” din „Cât să pui deoparte”, doar componentele
-    /// calculate) pe leu de net. Fără rulare curentă: <c>null</c>.
+    /// calculate). Fără rulare curentă: <c>null</c>.
     /// </summary>
-    private async Task<decimal?> TaxShareToDateAsync(Guid pfaId, int year, CancellationToken cancellationToken)
+    private async Task<EngineTaxes?> TaxesToDateAsync(Guid pfaId, int year, DateOnly today, CancellationToken cancellationToken)
     {
         FiscalEstimateRun? run = await context.FiscalEstimateRuns
             .AsNoTracking()
@@ -443,27 +462,31 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
             .Where(p => p.PfaRegistrationId == pfaId && p.TaxYear == year)
             .Select(p => p.AnswersJson)
             .FirstAsync(cancellationToken);
-        FiscalEstimates.EstimatedTaxesColumnResponse? toDate = FiscalEstimates.EstimatedTaxesMapping.ToDate(run, answers, taxParameters.For(year));
+        FiscalEstimates.MonthlyTaxesResponse? monthly = await FiscalEstimates.EstimatedTaxesMapping.MonthlyAsync(context, run, today, cancellationToken);
+        FiscalEstimates.EstimatedTaxesColumnResponse? toDate = FiscalEstimates.EstimatedTaxesMapping.ToDate(run, answers, taxParameters.For(year), monthly);
         if (toDate is null || (toDate.Cas ?? toDate.Cass ?? toDate.IncomeTax) is null)
         {
             return null;
         }
 
-        decimal taxes = (toDate.Cas ?? 0) + (toDate.Cass ?? 0) + (toDate.IncomeTax ?? 0) + (toDate.Vat ?? 0) + (toDate.NonResidentTax ?? 0);
-        return toDate.Net > 0 ? taxes / toDate.Net : 0;
+        decimal annual = (toDate.Cas ?? 0) + (toDate.Cass ?? 0) + (toDate.IncomeTax ?? 0);
+        decimal perMonth = (toDate.Vat ?? 0) + (toDate.NonResidentTax ?? 0);
+        return toDate.Net > 0 ? new EngineTaxes(annual / toDate.Net, perMonth / toDate.Net, monthly) : new EngineTaxes(0, 0, monthly);
     }
 
     /// <summary>
-    /// Profitul real al perioadei cu taxele motorului, alocate proporțional cu profitul perioadei.
-    /// Fără cotă (motor în calcul sau fără date): profitul după taxe nu se arată deloc.
+    /// Profitul real al perioadei cu taxele motorului. Anualele se alocă proporțional cu profitul perioadei;
+    /// lunarele sunt cele ale lunilor (<paramref name="wholeMonths"/>), aceleași ca în „Cât să pui deoparte”,
+    /// și doar pe o bucată de lună sau pe o singură platformă se alocă și ele.
+    /// Fără taxe (motor în calcul sau fără date): profitul după taxe nu se arată deloc.
     /// </summary>
-    private static PfaDashboardSummaryResponse WithEngineTaxes(PfaDashboardSummaryResponse response, decimal? rate)
+    private static PfaDashboardSummaryResponse WithEngineTaxes(PfaDashboardSummaryResponse response, EngineTaxes? taxes, bool wholeMonths)
     {
         var fees = response.Series.FeesAndTaxes
             .Select(point => point with { VatIntracom = null, BoltNonResident = null })
             .ToList();
 
-        if (rate is not decimal r || response.RealProfit is null)
+        if (taxes is null || response.RealProfit is null)
         {
             return response with
             {
@@ -474,28 +497,60 @@ internal sealed class GetPfaDashboardSummaryQueryHandler(
         }
 
         PfaRealProfitResponse profit = response.RealProfit;
-        decimal taxes = Round(r * Math.Max(0, profit.NetEarnings - profit.DeductibleExpenses));
-        decimal value = profit.NetEarnings - profit.DeductibleExpenses - taxes;
+        bool exact = wholeMonths && taxes.Monthly is not null;
+        (decimal Amount, bool Real) MonthsOf(DateOnly from, DateOnly to) => (
+            FiscalEstimates.MonthlyPlatformTaxes.SumOf(taxes.Monthly!, from.Month, to.Month),
+            FiscalEstimates.MonthlyPlatformTaxes.AllReal(taxes.Monthly!, from.Month, to.Month));
+        decimal Share(decimal rate, decimal net, decimal expenses) => Round(rate * Math.Max(0, net - expenses));
+
+        decimal annual = Share(taxes.AnnualRate, profit.NetEarnings, profit.DeductibleExpenses);
+        (decimal monthly, bool real) = exact
+            ? MonthsOf(response.Period.From, response.Period.To)
+            : (Share(taxes.MonthlyRate, profit.NetEarnings, profit.DeductibleExpenses), false);
+        decimal value = profit.NetEarnings - profit.DeductibleExpenses - annual - monthly;
+
+        PfaRealProfitPointResponse WithTaxes(PfaRealProfitPointResponse point)
+        {
+            decimal pointAnnual = Share(taxes.AnnualRate, point.NetEarnings, point.DeductibleExpenses);
+            decimal pointMonthly = Share(taxes.MonthlyRate, point.NetEarnings, point.DeductibleExpenses);
+            bool pointReal = false;
+            if (exact && response.Period.Granularity == "month")
+            {
+                var month = DateOnly.ParseExact(point.Bucket, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                (pointMonthly, pointReal) = MonthsOf(month, month);
+            }
+            else if (exact)
+            {
+                // Săptămânile lunii își împart suma ei după încasări.
+                pointMonthly = profit.NetEarnings > 0 ? Round(monthly * point.NetEarnings / profit.NetEarnings) : 0;
+            }
+
+            return point with
+            {
+                EstimatedTaxes = pointAnnual + pointMonthly,
+                Value = point.NetEarnings - point.DeductibleExpenses - pointAnnual - pointMonthly,
+                AnnualTaxes = pointAnnual,
+                MonthlyTaxes = pointMonthly,
+                MonthlyTaxesReal = pointReal,
+            };
+        }
 
         return response with
         {
             TaxReserve = null,
             RealProfit = profit with
             {
-                EstimatedTaxes = taxes,
+                EstimatedTaxes = annual + monthly,
+                AnnualTaxes = annual,
+                MonthlyTaxes = monthly,
+                MonthlyTaxesReal = real,
                 Value = value,
                 RetentionRatio = profit.NetEarnings > 0 ? Math.Round(value / profit.NetEarnings, 4) : null,
             },
             Series = response.Series with
             {
                 FeesAndTaxes = fees,
-                RealProfit = response.Series.RealProfit
-                    .Select(point =>
-                    {
-                        decimal pointTaxes = Round(r * Math.Max(0, point.NetEarnings - point.DeductibleExpenses));
-                        return point with { EstimatedTaxes = pointTaxes, Value = point.NetEarnings - point.DeductibleExpenses - pointTaxes };
-                    })
-                    .ToList(),
+                RealProfit = response.Series.RealProfit.Select(WithTaxes).ToList(),
             },
         };
     }

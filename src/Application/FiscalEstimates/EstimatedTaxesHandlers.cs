@@ -87,8 +87,7 @@ internal sealed class RecalculateEstimatedTaxesCommandHandler(
         IncomeProjection projection = IncomeProjector.Project(snapshot);
         ProfileFlags flags = ProfileFlagsMapper.Map(FiscalProfileService.Deserialize(profile.AnswersJson), pendingCorrection);
 
-        var yearEnd = new DateOnly(profile.TaxYear, 12, 31);
-        int weeksLeft = Math.Max(1, (int)Math.Ceiling(Math.Max(0, yearEnd.DayNumber - snapshot.AsOf.DayNumber) / 7m));
+        int weeksLeft = EstimatedTaxesMapping.WeeksLeft(profile.TaxYear, snapshot.AsOf);
         // „Am deja pus deoparte” nu mai apare în card: o sumă salvată înainte nu se mai scade pe
         // ascuns. Se scad doar plățile înregistrate de contabil.
         var input = new TaxInput(projection, flags, snapshot.RecordedTaxPayments, null, weeksLeft, snapshot.VatRate, snapshot.RecordedVatPayments, Decimals: 2);
@@ -370,7 +369,8 @@ internal static class EstimatedTaxesMapping
         int year,
         bool staff,
         CancellationToken cancellationToken,
-        TaxYearParametersProvider? parameters = null)
+        TaxYearParametersProvider? parameters = null,
+        DateOnly? today = null)
     {
         var profile = await context.PfaTaxProfiles
             .AsNoTracking()
@@ -423,6 +423,22 @@ internal static class EstimatedTaxesMapping
             : JsonSerializer.Deserialize<ReserveExtras>(reserveRow.BreakdownJson, FiscalProfileService.Json) ?? new ReserveExtras(null, null, [], true, 0);
         Assumptions? assumptions = JsonSerializer.Deserialize<Assumptions>(latest.AssumptionsJson, FiscalProfileService.Json);
 
+        // Sumele reale se citesc acum, nu din rulare: o declarație generată azi se vede imediat.
+        MonthlyTaxesResponse? monthly = await MonthlyAsync(context, latest, today ?? Today(), cancellationToken);
+        (decimal vatCorrection, decimal nonResidentCorrection) = monthly is not null && ReadSnapshot(latest) is { } snapshot
+            ? MonthlyPlatformTaxes.Correction(snapshot, monthly)
+            : (0, 0);
+        decimal? CorrectedAmount(FiscalCalculation row) => row.Component switch
+        {
+            TaxComponents.PlatformTaxes => row.Amount + vatCorrection,
+            TaxComponents.NonResidentTax => row.Amount + nonResidentCorrection,
+            _ => row.Amount,
+        };
+        decimal? reserveTotal = reserveRow?.Amount is { } total ? Math.Max(0, total + vatCorrection + nonResidentCorrection) : null;
+        decimal? reserveWeekly = reserveTotal is { } left && extras.Weekly is not null && (vatCorrection, nonResidentCorrection) != (0, 0)
+            ? TaxEngine2026.Round(left / WeeksLeft(year, latest.AsOf), 2)
+            : extras.Weekly;
+
         var components = Order
             // Rulările de dinainte de impozitul nerezidenților nu-l au: lipsa lui nu e o eroare.
             .Where(name => name != TaxComponents.NonResidentTax || latest.Calculations.Any(c => c.Component == name))
@@ -437,7 +453,7 @@ internal static class EstimatedTaxesMapping
                 return new EstimatedTaxComponentResponse(
                     row.Component,
                     row.Status,
-                    row.Amount,
+                    CorrectedAmount(row),
                     row.ReasonCode,
                     JsonSerializer.Deserialize<List<string>>(row.MissingInputsJson, FiscalProfileService.Json) ?? [],
                     null);
@@ -456,9 +472,9 @@ internal static class EstimatedTaxesMapping
             false,
             new EstimatedReserveResponse(
                 reserveRow?.Status ?? TaxStatuses.Error,
-                reserveRow?.Amount,
-                extras.Weekly,
-                extras.AnnualEstimated,
+                reserveTotal,
+                reserveWeekly,
+                extras.AnnualEstimated + vatCorrection + nonResidentCorrection,
                 extras.Missing,
                 reserveRow?.ReasonCode,
                 profile!.ExistingReserve,
@@ -477,12 +493,30 @@ internal static class EstimatedTaxesMapping
                     projection.UncoveredPeriod,
                     projection.UncoveredWeeks),
             Thresholds: thresholds,
-            ToDate: ToDate(latest, profile!.AnswersJson, parameters?.For(year)),
-            FullYear: FullYear(latest, projection));
+            ToDate: ToDate(latest, profile!.AnswersJson, parameters?.For(year), monthly),
+            FullYear: FullYear(latest, projection, CorrectedAmount),
+            Monthly: monthly);
     }
 
-    /// <summary>Taxele dacă anul s-ar încheia azi: aceeași regulă, pe netul realizat, fără proiecție.</summary>
-    internal static EstimatedTaxesColumnResponse? ToDate(FiscalEstimateRun run, string answersJson, TaxYearParameters? parameters)
+    /// <summary>Săptămânile rămase până la 31 decembrie, cel puțin una.</summary>
+    internal static int WeeksLeft(int year, DateOnly asOf) =>
+        Math.Max(1, (int)Math.Ceiling(Math.Max(0, new DateOnly(year, 12, 31).DayNumber - asOf.DayNumber) / 7m));
+
+    internal static DateOnly Today() => DateOnly.FromDateTime(FiscalProfileService.ToRomania(DateTime.UtcNow));
+
+    /// <summary>Taxele lunare ale rulării; <c>null</c> doar la o rulare fără snapshot lizibil.</summary>
+    internal static async Task<MonthlyTaxesResponse?> MonthlyAsync(
+        IApplicationDbContext context, FiscalEstimateRun run, DateOnly today, CancellationToken cancellationToken) =>
+        ReadSnapshot(run) is { } snapshot
+            ? await MonthlyPlatformTaxes.LoadAsync(context, run.PfaRegistrationId, snapshot, today, cancellationToken)
+            : null;
+
+    /// <summary>
+    /// Taxele dacă anul s-ar încheia azi: aceeași regulă, pe netul realizat, fără proiecție. TVA-ul și impozitul
+    /// nerezidenților sunt cumulatul lunilor, cu sumele reale pe cele declarate.
+    /// </summary>
+    internal static EstimatedTaxesColumnResponse? ToDate(
+        FiscalEstimateRun run, string answersJson, TaxYearParameters? parameters, MonthlyTaxesResponse? monthly)
     {
         if (run.Status is not (TaxStatuses.Estimated or TaxStatuses.Partial) || parameters is null || ReadSnapshot(run) is not { } snapshot)
         {
@@ -503,12 +537,18 @@ internal static class EstimatedTaxesMapping
         return Column(
             snapshot.GrossIncomeYtd,
             net,
-            name => result.Components.Single(c => c.Component == name) is { Status: TaxStatuses.Estimated } c ? c.Amount : null,
+            name => (name, monthly) switch
+            {
+                (TaxComponents.PlatformTaxes, not null) => monthly.Vat.Amount,
+                (TaxComponents.NonResidentTax, not null) => monthly.NonResidentTax.Amount,
+                _ => result.Components.Single(c => c.Component == name) is { Status: TaxStatuses.Estimated } c ? c.Amount : null,
+            },
             result.Components.Single(c => c.Component == TaxComponents.Cass).Breakdown.GetValueOrDefault("minimumBase") as decimal?);
     }
 
     /// <summary>Taxele pe anul întreg, din rulare: ritmul de până acum dus până la 31 decembrie.</summary>
-    private static EstimatedTaxesColumnResponse? FullYear(FiscalEstimateRun run, IncomeProjection? projection)
+    private static EstimatedTaxesColumnResponse? FullYear(
+        FiscalEstimateRun run, IncomeProjection? projection, Func<FiscalCalculation, decimal?> amountOf)
     {
         if (projection is not { NetAnnualEstimated: { } net, GrossAnnualEstimated: { } gross })
         {
@@ -527,7 +567,7 @@ internal static class EstimatedTaxesMapping
         return Column(
             gross,
             net,
-            name => run.Calculations.FirstOrDefault(c => c.Component == name) is { Status: TaxStatuses.Estimated } c ? c.Amount : null,
+            name => run.Calculations.FirstOrDefault(c => c.Component == name) is { Status: TaxStatuses.Estimated } c ? amountOf(c) : null,
             minimum);
     }
 

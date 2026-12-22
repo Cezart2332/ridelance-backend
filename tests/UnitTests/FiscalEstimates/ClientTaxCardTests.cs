@@ -1,6 +1,7 @@
 using Application.Abstractions.Authentication;
 using Application.FiscalEstimates;
 using Application.PfaDashboard;
+using Domain.Accounting;
 using Domain.Bolt;
 using Domain.FiscalProfiles;
 using Domain.PfaRegistrations;
@@ -85,6 +86,33 @@ public sealed class ClientTaxCardTests : IDisposable
         (await Summary(from: 15)).RealProfit!.EstimatedTaxes.ShouldBe(total / 4);
     }
 
+    /// <summary>Declarația lunii ajunge în coloane, în rezervă și în „Situație financiară”; API-ul o trimite ca text.</summary>
+    [Fact]
+    public async Task A_declared_month_replaces_its_estimate_everywhere()
+    {
+        Bolt(3_514.72m, 878.68m);
+        foreach ((DeclarationType type, decimal amount) in new[] { (DeclarationType.D301, 190m), (DeclarationType.D100, 18m) })
+        {
+            var declaration = new Declaration { Id = Guid.NewGuid(), PfaRegistrationId = _pfa.Id, Period = "2026-11", Type = type };
+            _db.Declarations.Add(declaration);
+            _db.DeclarationVersions.Add(new DeclarationVersion { Id = Guid.NewGuid(), DeclarationId = declaration.Id, VersionNo = 1, Amount = amount, Status = DeclarationStatus.Submitted });
+        }
+
+        EstimatedTaxesResponse card = await Card();
+
+        // Estimarea era 184,52 + 17,57: diferența de 5,91 intră și în anul întreg, și în rezervă.
+        (card.ToDate!.Vat, card.ToDate.NonResidentTax, card.ToDate.Total).ShouldBe((190m, 18m, 2_875.24m));
+        (card.FullYear!.Vat, card.FullYear.NonResidentTax, card.FullYear.Total).ShouldBe((374.53m, 35.58m, 3_314.60m));
+        (card.Reserve!.Total, card.Reserve.Weekly).ShouldBe((3_314.60m, 662.92m));
+        PfaRealProfitResponse profit = (await Summary()).RealProfit!;
+        (profit.AnnualTaxes, profit.MonthlyTaxes, profit.MonthlyTaxesReal).ShouldBe((2_667.24m, 208m, true));
+        // Cu filtru pe o platformă nu mai e luna întreagă: partea ei, fără eticheta de sumă reală.
+        (await Summary(platform: "bolt")).RealProfit!.MonthlyTaxesReal.ShouldBeFalse();
+
+        string json = System.Text.Json.JsonSerializer.Serialize(card.Monthly, System.Text.Json.JsonSerializerOptions.Web);
+        json.ShouldContain("\"vat\":{\"amount\":190,\"source\":\"DECLARATION\",\"state\":\"SUBMITTED\"}");
+    }
+
     [Fact]
     public async Task Cash_stays_whole_and_the_commission_comes_out_of_the_account()
     {
@@ -160,12 +188,12 @@ public sealed class ClientTaxCardTests : IDisposable
         await _db.SaveChangesAsync();
         await new RecalculateEstimatedTaxesCommandHandler(_db, new FinancialSnapshotProvider(_db), new TaxYearParametersProvider(), new TaxEngine2026(), new Clock())
             .Handle(new RecalculateEstimatedTaxesCommand(_pfa.Id, 2026), CancellationToken.None);
-        return await EstimatedTaxesMapping.BuildAsync(_db, _pfa.Id, 2026, staff: false, CancellationToken.None, new TaxYearParametersProvider());
+        return await EstimatedTaxesMapping.BuildAsync(_db, _pfa.Id, 2026, staff: false, CancellationToken.None, new TaxYearParametersProvider(), new DateOnly(2026, 12, 1));
     }
 
-    private async Task<PfaDashboardSummaryResponse> Summary(int from = 1) =>
+    private async Task<PfaDashboardSummaryResponse> Summary(int from = 1, string? platform = null) =>
         (await new GetPfaDashboardSummaryQueryHandler(_db, new FixedUser(_user.Id), Options.Create(new FiscalPolicyOptions()), new TaxYearParametersProvider())
-            .Handle(new GetPfaDashboardSummaryQuery(new DateOnly(2026, 11, from), new DateOnly(2026, 11, 30), null, null), CancellationToken.None)).Value;
+            .Handle(new GetPfaDashboardSummaryQuery(new DateOnly(2026, 11, from), new DateOnly(2026, 11, 30), platform, null), CancellationToken.None)).Value;
 
     private sealed class FixedUser(Guid id) : IUserContext
     {

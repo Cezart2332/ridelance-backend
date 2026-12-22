@@ -95,4 +95,6 @@ public sealed record EstimatedTaxesResponse(
     AccountingFiguresResponse? Accounting = null,
     // Doar pentru PFA: la ce a încasat până azi și dacă lucrează la fel până la 31 decembrie.
     EstimatedTaxesColumnResponse? ToDate = null,
-    EstimatedTaxesColumnResponse? FullYear = null);
+    EstimatedTaxesColumnResponse? FullYear = null,
+    // Doar pentru PFA: taxele lunare, reale pe lunile încheiate, și cumulatul lor.
+    MonthlyTaxesResponse? Monthly = null);
