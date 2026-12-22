@@ -445,7 +445,9 @@ public sealed record LedgerEntryDto(
     string? InvoiceSummary = null,
     string? SupplierActivity = null,
     string? ReviewReason = null,
-    Ledger.DuplicateOf? Duplicate = null);
+    Ledger.DuplicateOf? Duplicate = null,
+    /// <summary>Nota justificativă legată de bonul unei cheltuieli de protocol.</summary>
+    Guid? NoteDocumentId = null);
 
 /// <summary>Câmpurile trimise sunt doar cele schimbate; <c>Reason</c> e obligatoriu.</summary>
 public sealed record UpdateLedgerEntryRequest(JsonElement Fields, string Reason);

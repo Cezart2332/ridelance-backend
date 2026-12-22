@@ -29,11 +29,13 @@ public sealed record ExpenseReading(DateOnly? Date, string? Supplier, decimal? A
 /// </summary>
 internal static class ExpenseDuplicates
 {
-    private static readonly string[] Keys = ["supplier_name", "supplier_cui", "document_date", "total_amount", "document_number"];
+    private static readonly string[] Keys = [
+        "supplier_name", "supplier_cui", "document_date", "total_amount", "document_number", ExpenseNotes.TypeField, ExpenseNotes.ReceiptNumberField];
 
-    private sealed record Facts(
+    internal sealed record Facts(
         Guid DocumentId, string FileName, string ContentType, long Size, string? Sha, DateTime UploadedAt,
-        DateOnly? Date, string? Supplier, string? Cui, decimal? Total, string? Number);
+        DateOnly? Date, string? Supplier, string? Cui, decimal? Total, string? Number,
+        bool IsNote, Guid? AnnexOf, string? ReceiptNumber);
 
     /// <summary>Documentele fără plată scoase ca duplicat nu mai așteaptă nimic.</summary>
     public static IQueryable<ExpenseDocument> InUse(this IQueryable<ExpenseDocument> documents, IApplicationDbContext db) =>
@@ -56,7 +58,8 @@ internal static class ExpenseDuplicates
         // Întâi cele asociate, apoi în ordinea încărcării: primul rămâne, următoarele sunt duplicatele.
         var kept = new List<Facts>();
         var duplicates = new Dictionary<Guid, DuplicateOf>();
-        foreach (Facts document in all.OrderBy(f => paid.Contains(f.DocumentId) ? 0 : 1).ThenBy(f => f.UploadedAt).ThenBy(f => f.DocumentId))
+        // Nota justificativă are data, suma și locul bonului ei, dar nu e o copie a lui.
+        foreach (Facts document in all.Where(f => !f.IsNote).OrderBy(f => paid.Contains(f.DocumentId) ? 0 : 1).ThenBy(f => f.UploadedAt).ThenBy(f => f.DocumentId))
         {
             if (paid.Contains(document.DocumentId))
             {
@@ -134,12 +137,18 @@ internal static class ExpenseDuplicates
             read.LedgerEntryId = original.LedgerEntryId;
         }
 
+        // Nota justificativă rămâne la bonul păstrat.
+        foreach (DeductibleExpense note in await db.DeductibleExpenses.Where(e => e.PfaRegistrationId == pfaId && e.AnnexOfDocumentId == documentId).ToListAsync(cancellationToken))
+        {
+            note.AnnexOfDocumentId = original.DocumentId;
+        }
+
         AccountingAudit.Record(db, pfaId, nameof(ExpenseDocument), documentId, "REMOVE_DUPLICATE", before,
             new { document.OriginalFileName, original.DocumentId, original.LedgerEntryId, sheets = sheets.Select(s => new { s.SupplierName, s.AmountRon, s.ExpenseDate }) },
             "Document încărcat de mai multe ori.", userId);
     }
 
-    private static async Task<List<Facts>> FactsAsync(IApplicationDbContext db, Guid pfaId, CancellationToken cancellationToken)
+    internal static async Task<List<Facts>> FactsAsync(IApplicationDbContext db, Guid pfaId, CancellationToken cancellationToken)
     {
         List<DeductibleExpense> sheets = await db.DeductibleExpenses.AsNoTracking().Where(e => e.PfaRegistrationId == pfaId).ToListAsync(cancellationToken);
         List<ExpenseDocument> read = await db.ExpenseDocuments.AsNoTracking().Where(d => d.PfaRegistrationId == pfaId).ToListAsync(cancellationToken);
@@ -166,7 +175,10 @@ internal static class ExpenseDuplicates
                 Text(sheet?.SupplierName) ?? Text(document?.Merchant) ?? Text(Field("supplier_name")),
                 ReceiptSplit.Digits(document?.MerchantCui ?? Field("supplier_cui")),
                 sheet?.AmountRon ?? document?.Total ?? MoneyParser.Parse(Field("total_amount")),
-                Text(document?.Number) ?? Text(Field("document_number")));
+                Text(document?.Number) ?? Text(Field("document_number")),
+                sheet is not null && ExpenseNotes.IsNote(sheet, Field(ExpenseNotes.TypeField)),
+                sheet?.AnnexOfDocumentId,
+                Text(Field(ExpenseNotes.ReceiptNumberField)));
         })];
     }
 

@@ -44,6 +44,9 @@ public static class DeductibilityService
     /// <summary>Taxele și tarifele instituțiilor publice (A.R.R., R.A.R., primărie, ONRC).</summary>
     public const string PublicFeeCategory = "TAXES_FEES";
 
+    /// <summary>Masa sau cadoul oferit unui partener de afaceri: bon + notă justificativă, cel mult 2% pe an.</summary>
+    public const string ProtocolCategory = "PROTOCOL";
+
     /// <summary>Cea mai largă regulă („service”, „auto”): se încearcă ultima, după cele care știu furnizorul.</summary>
     public const string CarServiceCategory = "CAR_SERVICE";
     private static readonly TimeSpan PatternTimeout = TimeSpan.FromMilliseconds(200);
@@ -156,6 +159,13 @@ public static class DeductibilityService
             return;
         }
 
+        // Plafonul din lege nu se schimbă cu un procent ales de contabil.
+        if (rule.DefaultDeductibility == DeductibilityType.AnnualLimit)
+        {
+            Apply(entry, DeductibilityType.AnnualLimit, rule.ValidFrom);
+            return;
+        }
+
         // Procentul ales pentru acest PFA bate regula globală a categoriei, de la data setării.
         if (rules.CategorySettingAt(entry.Category, entry.Date) is { } own &&
             AccountingJson.Deserialize<DeductibilityType?>(own.ValueJson, null) is { } ownType)
@@ -173,7 +183,7 @@ public static class DeductibilityService
 
     public static decimal? PercentOf(DeductibilityType type) => type switch
     {
-        DeductibilityType.Percent100 => 100m,
+        DeductibilityType.Percent100 or DeductibilityType.AnnualLimit => 100m,
         DeductibilityType.Percent50 => 50m,
         DeductibilityType.NonDeductible => 0m,
         _ => null,

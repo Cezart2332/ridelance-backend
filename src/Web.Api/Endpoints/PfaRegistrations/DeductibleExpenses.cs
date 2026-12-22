@@ -1,5 +1,6 @@
 using Application.Abstractions.Authentication;
 using Application.Abstractions.Messaging;
+using Application.Accounting.Ledger;
 using Application.Expenses;
 using Application.Expenses.Create;
 using Application.Expenses.GetByPfa;
@@ -83,6 +84,13 @@ internal sealed class DeductibleExpenses : IEndpoint
         .DisableAntiforgery()
         .WithTags(Tags.PfaRegistrations);
 
+        app.MapPut("pfa-registrations/{id:guid}/deductible-expenses/{expenseId:guid}/receipt", async (
+            Guid id, Guid expenseId, LinkExpenseNoteRequest request, ICommandHandler<LinkExpenseNoteCommand> handler, CancellationToken ct) =>
+        {
+            Result result = await handler.Handle(new LinkExpenseNoteCommand(id, expenseId, request.ReceiptDocumentId), ct);
+            return result.Match(Results.NoContent, CustomResults.Problem);
+        }).RequireAuthorization().WithTags(Tags.PfaRegistrations);
+
         // Confirmarea de după OCR: omul corectează ce s-a citit greșit și decide dacă intră
         // în calcul. JSON, nu form — aici nu se mai încarcă niciun fișier.
         app.MapPut("pfa-registrations/{id:guid}/deductible-expenses/{expenseId:guid}", async (
@@ -115,6 +123,8 @@ internal sealed class DeductibleExpenses : IEndpoint
         .RequireAuthorization()
         .WithTags(Tags.PfaRegistrations);
     }
+
+    internal sealed record LinkExpenseNoteRequest(Guid? ReceiptDocumentId);
 
     internal sealed record UpdateDeductibleExpenseRequest(
         string CatalogCategory,

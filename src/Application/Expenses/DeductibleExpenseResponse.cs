@@ -38,4 +38,12 @@ public sealed record DeductibleExpenseResponse(
     /// <summary>De ce a respins contabilul documentul. Doar cât e respins.</summary>
     string? DocumentReviewNote = null,
     ExpenseReading? Reading = null,
-    DuplicateOf? Duplicate = null);
+    DuplicateOf? Duplicate = null,
+    /// <summary>Notă justificativă: explică un bon, nu e o plată.</summary>
+    bool IsNote = false,
+    /// <summary>Bonul de care e legată nota.</summary>
+    Guid? AnnexOfDocumentId = null,
+    /// <summary>Bonurile propuse pentru o notă nelegată.</summary>
+    IReadOnlyList<NoteReceipt>? Receipts = null,
+    /// <summary>Nota legată de acest bon.</summary>
+    Guid? NoteDocumentId = null);

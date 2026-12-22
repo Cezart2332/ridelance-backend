@@ -176,6 +176,14 @@ internal sealed class RunDocumentAiVerificationCommandHandler(
         // Fără verdict: documentul e citit, iar statusul lui (acceptat / respins) îl pune echipa.
         document.AiStatus = DocumentAiStatus.Read;
         await context.SaveChangesAsync(cancellationToken);
+
+        // Nota justificativă și bonul ei se leagă în orice ordine au fost încărcate.
+        if (document is { Category: DocumentCategory.Cheltuiala, PfaRegistrationId: { } pfaId })
+        {
+            await Accounting.Ledger.ExpenseNotes.LinkAsync(context, pfaId, cancellationToken);
+            await context.SaveChangesAsync(cancellationToken);
+        }
+
         await AfterReadAsync(document, cancellationToken);
         return Result.Success();
     }

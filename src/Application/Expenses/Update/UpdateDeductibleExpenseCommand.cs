@@ -169,6 +169,8 @@ internal sealed class UpdateDeductibleExpenseCommandHandler(
             Document reviewed = await context.Documents.SingleAsync(d => d.Id == expense.DocumentId && d.PfaRegistrationId == pfa.Id, cancellationToken);
             reviewed.Status = DocumentStatus.Verified;
             reviewed.ReviewNote = null;
+            List<Guid> notes = await context.DeductibleExpenses.Where(e => e.AnnexOfDocumentId == expense.DocumentId).Select(e => e.DocumentId).ToListAsync(cancellationToken);
+            await Application.Accounting.Ledger.LinkExpenseNoteCommandHandler.ApproveAsync(context, notes, cancellationToken);
         }
 
         await context.SaveChangesAsync(cancellationToken);

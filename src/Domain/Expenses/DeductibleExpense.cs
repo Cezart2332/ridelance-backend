@@ -31,6 +31,9 @@ public sealed class DeductibleExpense : Entity
     /// <summary>„Bon fiscal", „Factură" — cum s-a numit actul, nu ce categorie fiscală are.</summary>
     public string? DocumentTypeLabel { get; set; }
 
+    /// <summary>Bonul pe care îl explică nota justificativă. Nota nu e o cheltuială: fără sumă și fără plată.</summary>
+    public Guid? AnnexOfDocumentId { get; set; }
+
     public ExpenseSource Source { get; set; } = ExpenseSource.Manual;
     public ExpenseStatus Status { get; set; } = ExpenseStatus.Confirmed;
 

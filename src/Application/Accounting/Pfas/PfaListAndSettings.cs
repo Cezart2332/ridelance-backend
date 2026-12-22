@@ -155,12 +155,13 @@ internal sealed class UpdatePfaSettingsCommandHandler(IApplicationDbContext db, 
         }
 
         // Procentul per client: doar pentru o categorie existentă, care nu e auto (are setarea ei)
-        // și nici regim special (amortizarea nu se deduce prin procent).
+        // și nici regim special (amortizarea nu se deduce prin procent, protocolul are plafonul din lege).
         if (PfaAccountingSettingKeys.IsCategoryDeductibility(change.Field))
         {
             string category = PfaAccountingSettingKeys.CategoryOf(change.Field);
             bool allowed = await db.ExpenseCategoryRules.AnyAsync(
-                r => r.Category == category && !r.VehicleRelated && r.DefaultDeductibility != DeductibilityType.SpecialRule, cancellationToken);
+                r => r.Category == category && !r.VehicleRelated && r.DefaultDeductibility != DeductibilityType.SpecialRule &&
+                     r.DefaultDeductibility != DeductibilityType.AnnualLimit, cancellationToken);
             if (!allowed)
             {
                 return Result.Failure<PfaAccountingSettingsDto>(PfaSettings.UnknownCategory);
@@ -387,7 +388,7 @@ internal static class PfaSettings
                     return new CategoryDeductibilityDto(rule.Category, rule.Label, rule.DefaultDeductibility, type, own!.ValidFrom, type, CategoryDeductibilitySource.Client);
                 }
 
-                CategoryDeductibilitySource source = rule.DefaultDeductibility == DeductibilityType.SpecialRule
+                CategoryDeductibilitySource source = rule.DefaultDeductibility is DeductibilityType.SpecialRule or DeductibilityType.AnnualLimit
                     ? CategoryDeductibilitySource.Special
                     : CategoryDeductibilitySource.Global;
                 return new CategoryDeductibilityDto(rule.Category, rule.Label, rule.DefaultDeductibility, null, null, rule.DefaultDeductibility, source);

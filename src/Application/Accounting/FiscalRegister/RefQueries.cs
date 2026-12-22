@@ -87,15 +87,31 @@ internal sealed class GetRefQueryHandler(IApplicationDbContext db) : IQueryHandl
 
         // R01: o cheltuială se deduce doar justificată cu documente, în anul plății, cu suma deductibilă
         // (partea personală și achizițiile de mijloace fixe au deductibil 0); plus amortizarea anului.
-        List<RefContribution> expenses = [.. list
+        List<RegisterEntry> justified = [.. list
             .Where(e => e.Entry.IsCashMovement &&
                         e.Entry.TransactionType == LedgerTransactionType.Expense &&
                         e.Entry.ReconciliationStatus is ReconciliationStatus.Matched or ReconciliationStatus.Partial &&
-                        (e.DeductibleLei ?? 0) != 0)
-            .Select(e => new RefContribution(e.Entry.Id, null, e.Entry.Date, Label(e.Entry), e.DeductibleLei!.Value)),
-            .. (depreciation ?? []).Select(d => new RefContribution(null, d.AssetId, d.Month, d.Label, d.Amount))];
-
+                        (e.DeductibleLei ?? 0) != 0)];
+        List<RefDepreciation> depreciated = [.. depreciation ?? []];
         decimal gross = income.Sum(c => c.Value);
+
+        // Protocolul: cel mult 2% din venitul brut minus celelalte cheltuieli deductibile ale anului.
+        List<RegisterEntry> protocol = [.. justified.Where(e => e.Entry.DeductibilityType == DeductibilityType.AnnualLimit)];
+        decimal others = justified.Sum(e => e.DeductibleLei!.Value) - protocol.Sum(e => e.DeductibleLei!.Value) + depreciated.Sum(d => d.Amount);
+        IReadOnlyList<decimal> shares = ProtocolLimit.Split(
+            [.. protocol.Select(e => e.DeductibleLei!.Value)], ProtocolLimit.Allowed(gross, others, protocol.Sum(e => e.DeductibleLei!.Value)));
+        RefContribution Contribution(RegisterEntry e)
+        {
+            decimal full = e.DeductibleLei!.Value;
+            int index = protocol.IndexOf(e);
+            return index < 0 || shares[index] == full
+                ? new RefContribution(e.Entry.Id, null, e.Entry.Date, Label(e.Entry), full)
+                : new RefContribution(e.Entry.Id, null, e.Entry.Date, $"{Label(e.Entry)} (max. 2% protocol, din {full.ToString("N2", RegisterData.Ro)} lei)", shares[index]);
+        }
+
+        List<RefContribution> expenses = [.. justified.Select(Contribution),
+            .. depreciated.Select(d => new RefContribution(null, d.AssetId, d.Month, d.Label, d.Amount))];
+
         decimal deductible = expenses.Sum(c => c.Value);
         decimal net = gross - deductible;
 

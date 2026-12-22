@@ -334,21 +334,24 @@ public static class DocumentAiCatalog
             "Bon fiscal sau factură de cheltuială",
             "Un bon fiscal, o factură sau o chitanță pentru o cheltuială a PFA-ului: combustibil, " +
             "încărcare electrică, service, piese, spălătorie, asigurare, telefon, software sau altele. " +
-            "Conține denumirea comerciantului, data, suma totală și, de obicei, TVA-ul.",
+            "Conține denumirea comerciantului, data, suma totală și, de obicei, TVA-ul. " +
+            "Tot aici se încarcă și nota justificativă (referatul de protocol) scrisă de PFA, care explică un bon: " +
+            "e un document așteptat, nu o cheltuială nouă.",
             ExpectsExpiryDate: false,
             [
-                new("supplier_name", "Denumirea comerciantului sau a furnizorului, așa cum apare pe document", ExtractedFieldType.Text, Required: false),
+                new("supplier_name", "Denumirea comerciantului sau a furnizorului, așa cum apare pe document; pe nota justificativă, locația sau furnizorul cheltuielii", ExtractedFieldType.Text, Required: false),
                 new("supplier_cui", "CUI-ul furnizorului, dacă apare", ExtractedFieldType.Cui, Required: false),
-                new("document_date", "Data documentului", ExtractedFieldType.Date, Required: false),
+                new("document_date", "Data documentului; pe nota justificativă, data efectuării cheltuielii, nu data la care s-a scris nota", ExtractedFieldType.Date, Required: false),
                 new("total_amount", "Suma totală de plată, exact cum e scrisă pe document, fără să o recalculezi", ExtractedFieldType.Text, Required: false),
                 new("vat_amount", "Valoarea TVA, exact cum e scrisă pe document; lasă gol dacă nu apare explicit", ExtractedFieldType.Text, Required: false),
                 new("currency", "Moneda documentului (RON, EUR)", ExtractedFieldType.Text, Required: false),
-                new("document_type", "Tipul documentului: bon fiscal, factură sau chitanță", ExtractedFieldType.Text, Required: false),
+                new("document_type", "Tipul documentului: bon fiscal, factură, chitanță sau notă justificativă (inclusiv referat de protocol)", ExtractedFieldType.Text, Required: false),
                 new("document_number", "Numărul bonului sau seria și numărul facturii, exact cum sunt scrise", ExtractedFieldType.Text, Required: false),
                 new("beneficiary_cui", "CUI/CIF client al cumpărătorului, dacă este înscris; nu confunda cu CUI furnizor", ExtractedFieldType.Cui, Required: false),
                 new("items_description", "Produsele sau serviciile cumpărate, așa cum apar pe document", ExtractedFieldType.Text, Required: false),
-                new("expense_category", "Propune categoria după produsele cumpărate: FUEL pentru benzină/motorină/GPL, CAR_SERVICE pentru service/piese/anvelope, CAR_INSURANCE pentru RCA/CASCO, CAR_WASH pentru spălătorie, CAR_RENTAL pentru chirie auto, EV_CHARGING pentru încărcare electrică auto, ACCOUNTING pentru contabilitate, SOFTWARE pentru abonamente software ale activității, PHONE pentru telefonie, CASH_REGISTER pentru casă de marcat/consumabile, TAXES_FEES pentru taxe și tarife la instituții (A.R.R., R.A.R., primărie, ONRC), PERSONAL pentru cumpărături personale. Lasă gol dacă nu se potrivește. Nu decide deductibilitatea fiscală.", ExtractedFieldType.Text, Required: false),
-                new("personal_amount", "Suma articolelor personale (cafea, alimente, tutun) explicit identificate separat pe document, dacă sunt prezente; lasă gol dacă nu există sau nu poți citi sumele", ExtractedFieldType.Text, Required: false),
+                new("expense_category", "Propune categoria după produsele cumpărate: FUEL pentru benzină/motorină/GPL, CAR_SERVICE pentru service/piese/anvelope, CAR_INSURANCE pentru RCA/CASCO, CAR_WASH pentru spălătorie, CAR_RENTAL pentru chirie auto, EV_CHARGING pentru încărcare electrică auto, ACCOUNTING pentru contabilitate, SOFTWARE pentru abonamente software ale activității, PHONE pentru telefonie, CASH_REGISTER pentru casă de marcat/consumabile, TAXES_FEES pentru taxe și tarife la instituții (A.R.R., R.A.R., primărie, ONRC), PROTOCOL doar pentru nota justificativă sau referatul de protocol (masă ori cadouri oferite partenerilor de afaceri), PERSONAL pentru cumpărături personale. Lasă gol dacă nu se potrivește. Nu decide deductibilitatea fiscală.", ExtractedFieldType.Text, Required: false),
+                new("personal_amount", "Suma articolelor personale (cafea, alimente, tutun) explicit identificate separat pe document, dacă sunt prezente; lasă gol dacă nu există, dacă nu poți citi sumele sau pe nota justificativă", ExtractedFieldType.Text, Required: false),
+                new("annex_receipt_number", "Doar pe nota justificativă: numărul bonului sau al facturii anexate, exact cum e scris; lasă gol pe orice alt document", ExtractedFieldType.Text, Required: false),
             ],
             IssueDateOnly: true),
         [DocumentCategory.CertificatTvaIntracomunitar] = new(

@@ -19,7 +19,13 @@ internal sealed class DocumentPaymentSource(IApplicationDbContext db) : ILedgerS
     public async Task<LedgerImportResult> ImportAsync(LedgerImportContext context, CancellationToken cancellationToken)
     {
         DocumentPaymentResult result = await DocumentPayments.LinkAsync(db, context.PfaId, context.ClosedPeriods, context.Rules, context.Options.ExpenseMatchDays, null, cancellationToken);
+        int explained = await ExpenseNotes.LinkAsync(db, context.PfaId, cancellationToken);
         List<string> notes = [];
+        if (explained > 0)
+        {
+            notes.Add(explained == 1 ? "O notă justificativă legată de bonul ei." : $"{explained} note justificative legate de bonurile lor.");
+        }
+
         if (result.Linked > 0)
         {
             notes.Add($"{result.Linked} documente legate de plata lor din bancă.");

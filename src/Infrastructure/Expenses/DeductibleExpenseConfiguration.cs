@@ -38,6 +38,13 @@ internal sealed class DeductibleExpenseConfiguration : IEntityTypeConfiguration<
             .HasForeignKey(e => e.DocumentId)
             .OnDelete(DeleteBehavior.Cascade);
 
+        // Nota justificativă, legată de bonul pe care îl explică.
+        builder.HasIndex(e => e.AnnexOfDocumentId);
+        builder.HasOne<Domain.Documents.Document>()
+            .WithMany()
+            .HasForeignKey(e => e.AnnexOfDocumentId)
+            .OnDelete(DeleteBehavior.SetNull);
+
         builder.HasOne(e => e.CreatedByUser)
             .WithMany()
             .HasForeignKey(e => e.CreatedByUserId)

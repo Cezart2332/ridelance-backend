@@ -1,6 +1,7 @@
 using System.Globalization;
 using Application.Abstractions.Data;
 using Application.Accounting.Documents;
+using Application.Accounting.FiscalRegister;
 using Application.Accounting.Ledger;
 using Application.Accounting.Registers;
 using Application.FiscalEstimates;
@@ -96,12 +97,21 @@ internal static class AccountingFigures
         IReadOnlyList<RegisterEntry> entries,
         IReadOnlyList<DepreciationLine> depreciation,
         Dictionary<int, PfaPriorPeriodMonth> prior,
-        IReadOnlyList<ExchangeRate> rates) =>
-        new([.. Enumerable.Range(1, 12).Select(month => prior.TryGetValue(month, out PfaPriorPeriodMonth? entered)
-            ? new AccountingMonthFigures(month, entered.Income, entered.Expenses)
-            : Month(month, documents, entries, depreciation, rates))]);
+        IReadOnlyList<ExchangeRate> rates)
+    {
+        List<(AccountingMonthFigures Figures, decimal Protocol)> months = [.. Enumerable.Range(1, 12).Select(month => prior.TryGetValue(month, out PfaPriorPeriodMonth? entered)
+            ? (new AccountingMonthFigures(month, entered.Income, entered.Expenses), 0m)
+            : Month(month, documents, entries, depreciation, rates))];
 
-    private static AccountingMonthFigures Month(
+        // Protocolul se deduce în limita a 2% din baza anului, nu a lunii.
+        IReadOnlyList<decimal> protocol = ProtocolLimit.Split(
+            [.. months.Select(m => m.Protocol)],
+            ProtocolLimit.Allowed(months.Sum(m => m.Figures.Income ?? 0), months.Sum(m => m.Figures.Expenses), months.Sum(m => m.Protocol)));
+        return new([.. months.Select((m, i) => m.Figures with { Expenses = m.Figures.Expenses + protocol[i] })]);
+    }
+
+    /// <summary>Luna fără protocol, plus protocolul ei înainte de plafon.</summary>
+    private static (AccountingMonthFigures Figures, decimal Protocol) Month(
         int month, IReadOnlyList<DocumentRow> documents, IReadOnlyList<RegisterEntry> entries, IReadOnlyList<DepreciationLine> depreciation, IReadOnlyList<ExchangeRate> rates)
     {
         var reports = documents.Where(d => d.MonthNo == month && d.Type == PlatformDocumentType.PlatformReport && d.Amount is not null).ToList();
@@ -118,17 +128,19 @@ internal static class AccountingFigures
         bool hasIncome = reports.Count > 0 || z != 0 || other.Count > 0;
 
         decimal commission = invoices.Sum(i => Lei(i, Math.Abs(i.Commission!.Value), rates));
-        decimal expenses = registers
+        var justified = registers
             .Where(e => e.Entry.IsCashMovement && e.Entry.TransactionType == LedgerTransactionType.Expense &&
                         e.Entry.ReconciliationStatus is ReconciliationStatus.Matched or ReconciliationStatus.Partial &&
                         // Comisionul lunii vine din factură; unul trecut de mână contează doar fără ea.
                         (e.Entry.Category != LedgerSupport.PlatformCommissionCategory || invoices.Count == 0))
-            .Sum(e => e.DeductibleLei ?? 0);
+            .ToList();
+        decimal protocol = justified.Where(e => e.Entry.DeductibilityType == DeductibilityType.AnnualLimit).Sum(e => e.DeductibleLei ?? 0);
+        decimal expenses = justified.Sum(e => e.DeductibleLei ?? 0) - protocol;
 
-        return new AccountingMonthFigures(
+        return (new AccountingMonthFigures(
             month,
             hasIncome ? platform + Math.Max(0, z - cashInReports) + other.Sum(e => e.TaxableLei) : null,
-            commission + expenses + depreciation.Where(l => l.Month == month).Sum(l => l.DeductibleAmount));
+            commission + expenses + depreciation.Where(l => l.Month == month).Sum(l => l.DeductibleAmount)), protocol);
     }
 
     /// <summary>Banii unei platforme al cărei raport (din luna încasării sau cea dinainte) e deja în venit.</summary>

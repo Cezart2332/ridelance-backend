@@ -214,6 +214,9 @@ public enum DeductibilityType
 
     /// <summary>Amortizare și alte cazuri speciale: DE CONFIRMAT, nu prin procentul auto.</summary>
     SpecialRule = 3,
+
+    /// <summary>Protocol: suma întreagă, dar cel mult 2% pe an din baza anului (art. 68 alin. (5) lit. b)); plafonul se aplică în REF.</summary>
+    AnnualLimit = 4,
 }
 
 [JsonConverter(typeof(UpperSnakeCaseEnumConverter<LedgerEntryStatus>))]

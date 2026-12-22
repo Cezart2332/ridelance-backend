@@ -639,6 +639,10 @@ namespace Infrastructure.Migrations
                         .HasColumnType("numeric(18,2)")
                         .HasColumnName("amount_ron");
 
+                    b.Property<Guid?>("AnnexOfDocumentId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("annex_of_document_id");
+
                     b.Property<string>("CatalogCategory")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -687,6 +691,9 @@ namespace Infrastructure.Migrations
 
                     b.HasKey("Id")
                         .HasName("pk_deductible_expenses");
+
+                    b.HasIndex("AnnexOfDocumentId")
+                        .HasDatabaseName("ix_deductible_expenses_annex_of_document_id");
 
                     b.HasIndex("CreatedByUserId")
                         .HasDatabaseName("ix_deductible_expenses_created_by_user_id");
@@ -1994,6 +2001,12 @@ namespace Infrastructure.Migrations
 
             modelBuilder.Entity("Domain.Expenses.DeductibleExpense", b =>
                 {
+                    b.HasOne("Domain.Documents.Document", null)
+                        .WithMany()
+                        .HasForeignKey("AnnexOfDocumentId")
+                        .OnDelete(DeleteBehavior.SetNull)
+                        .HasConstraintName("fk_deductible_expenses_documents_annex_of_document_id");
+
                     b.HasOne("Domain.Users.User", "CreatedByUser")
                         .WithMany()
                         .HasForeignKey("CreatedByUserId")

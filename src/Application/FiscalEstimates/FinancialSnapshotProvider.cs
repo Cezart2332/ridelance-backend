@@ -1,4 +1,5 @@
 using Application.Abstractions.Data;
+using Application.Accounting.FiscalRegister;
 using Application.Accounting.Ledger;
 using Domain.Accounting;
 using Application.FiscalProfiles;
@@ -50,7 +51,8 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
             .ToListAsync(cancellationToken);
         // Comisionul platformelor e estimat mai jos, din curse. Other expenses use the same
         // justified, actually paid deductible portion as REF, never the uploaded invoice total.
-        var expenses = paidExpenses.GroupBy(e => e.Date.Month)
+        ILookup<int, LedgerEntry> protocol = paidExpenses.Where(e => e.DeductibilityType == DeductibilityType.AnnualLimit).ToLookup(e => e.Date.Month);
+        var expenses = paidExpenses.Where(e => e.DeductibilityType != DeductibilityType.AnnualLimit).GroupBy(e => e.Date.Month)
             .Select(g => new { Month = g.Key, Amount = g.Sum(e => LedgerSupport.RefDeductible(e) ?? 0m) }).ToList();
         var depreciation = await context.DepreciationLines.AsNoTracking()
             .Where(l => l.PfaRegistrationId == pfa.Id && l.Year == year && l.Month <= effectiveAsOf.Month)
@@ -79,6 +81,12 @@ internal sealed class FinancialSnapshotProvider(IApplicationDbContext context) :
         var months = platformMonths
             .Select(m => prior.TryGetValue(m.Month, out PfaPriorPeriodMonth? p) ? new MonthFigures(m.Month, p.Income, p.Expenses, m.PlatformCommission, m.BoltCommission) : m)
             .ToList();
+
+        // Protocolul: cel mult 2% din baza de până acum; lunile trecute de mână îl au deja în totalul lor.
+        List<decimal> protocolMonths = [.. months.Select(m => prior.ContainsKey(m.Month) ? 0 : protocol[m.Month].Sum(e => LedgerSupport.RefDeductible(e) ?? 0m))];
+        IReadOnlyList<decimal> deductibleProtocol = ProtocolLimit.Split(
+            protocolMonths, ProtocolLimit.Allowed(months.Sum(m => m.Income), months.Sum(m => m.Expenses), protocolMonths.Sum()));
+        months = [.. months.Select((m, i) => m with { Expenses = m.Expenses + deductibleProtocol[i] })];
 
         decimal recordedPayments = await AnnualTaxPaymentsAsync(context, pfa.Id, year, cancellationToken);
 

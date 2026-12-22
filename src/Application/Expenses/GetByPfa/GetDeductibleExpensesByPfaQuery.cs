@@ -95,7 +95,13 @@ internal sealed class GetDeductibleExpensesByPfaQueryHandler(
                 null,
                 null,
                 null,
-                e.Document.Status == Domain.Documents.DocumentStatus.Rejected ? e.Document.ReviewNote : null))
+                e.Document.Status == Domain.Documents.DocumentStatus.Rejected ? e.Document.ReviewNote : null,
+                null,
+                null,
+                false,
+                e.AnnexOfDocumentId,
+                null,
+                null))
             .ToListAsync(cancellationToken);
 
         var documentIds = items.Select(i => i.DocumentId).ToList();
@@ -106,17 +112,29 @@ internal sealed class GetDeductibleExpensesByPfaQueryHandler(
             ? (new Dictionary<Guid, Accounting.Ledger.ExpenseReading>(), new Dictionary<Guid, Accounting.Ledger.DuplicateOf>())
             : await Accounting.Ledger.ExpenseDuplicates.OfDocumentsAsync(
                 context, pfa.Id, (options?.Value ?? new Accounting.AccountingOptions()).ExpenseMatchDays, cancellationToken);
+        IReadOnlyList<Accounting.Ledger.ExpenseDuplicates.Facts> facts = items.Count == 0
+            ? []
+            : await Accounting.Ledger.ExpenseDuplicates.FactsAsync(context, pfa.Id, cancellationToken);
+        List<Domain.Accounting.LedgerEntry> receiptPayments = facts.Any(f => f is { IsNote: true, AnnexOf: null })
+            ? await Accounting.Ledger.ExpenseNotes.PaymentsAsync(context, pfa.Id, facts.Select(f => f.DocumentId), cancellationToken)
+            : [];
+        IReadOnlyDictionary<Guid, decimal> limited = await Accounting.FiscalRegister.ProtocolLimit.InRefAsync(context, payments, cancellationToken);
         return items.Select(item =>
         {
+            Accounting.Ledger.ExpenseDuplicates.Facts? fact = facts.FirstOrDefault(f => f.DocumentId == item.DocumentId);
             Domain.Accounting.LedgerEntry? entry = payments.FirstOrDefault(e => e.SourceDocumentId == item.DocumentId);
+            decimal? deductible = entry is not null && limited.TryGetValue(entry.Id, out decimal inRef) ? inRef : entry?.DeductibleAmount;
             return item with
             {
                 LedgerEntryId = entry?.Id,
-                DeductibleAmount = entry?.ReconciliationStatus is Domain.Accounting.ReconciliationStatus.Matched or Domain.Accounting.ReconciliationStatus.Partial ? entry.DeductibleAmount : null,
+                DeductibleAmount = entry?.ReconciliationStatus is Domain.Accounting.ReconciliationStatus.Matched or Domain.Accounting.ReconciliationStatus.Partial ? deductible : null,
                 PaymentMethod = entry?.PaymentMethod.ToString(),
                 PaymentDate = entry?.Date,
                 Reading = readings.GetValueOrDefault(item.DocumentId),
                 Duplicate = duplicates.GetValueOrDefault(item.DocumentId),
+                IsNote = fact?.IsNote ?? item.AnnexOfDocumentId is not null,
+                Receipts = fact is { IsNote: true, AnnexOf: null } ? Accounting.Ledger.ExpenseNotes.ReceiptsFor(fact, facts, receiptPayments) : null,
+                NoteDocumentId = facts.FirstOrDefault(f => f.AnnexOf == item.DocumentId)?.DocumentId,
             };
         }).ToList();
     }

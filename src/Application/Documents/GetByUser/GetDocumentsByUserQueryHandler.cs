@@ -58,7 +58,13 @@ internal sealed class GetDocumentsByUserQueryHandler(IApplicationDbContext conte
 
         IReadOnlyDictionary<Guid, string> reasons = await DocumentReviews.ReasonsAsync(context, payments, cancellationToken);
         ILookup<Guid, LedgerEntry> byDocument = payments.ToLookup(e => e.SourceDocumentId!.Value);
-        return documents.Select(document => byDocument[document.Id].FirstOrDefault() is { } payment
+        // Nota justificativă urmează plata bonului ei.
+        var notes = await context.DeductibleExpenses.AsNoTracking()
+            .Where(e => e.UserId == query.UserId && e.AnnexOfDocumentId != null)
+            .Select(e => new { e.DocumentId, Receipt = e.AnnexOfDocumentId!.Value })
+            .ToListAsync(cancellationToken);
+        var receiptOf = notes.DistinctBy(n => n.DocumentId).ToDictionary(n => n.DocumentId, n => n.Receipt);
+        return documents.Select(document => byDocument[receiptOf.GetValueOrDefault(document.Id, document.Id)].FirstOrDefault() is { } payment
             ? document with
             {
                 Expense = new DocumentExpense(

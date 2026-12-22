@@ -159,8 +159,13 @@ internal static class LedgerSupport
         IReadOnlyDictionary<Guid, string> reviews = await DocumentReviews.ReasonsAsync(db, [.. rows.Select(row => row.Entry)], cancellationToken);
         IReadOnlyDictionary<Guid, DuplicateOf> duplicates = await ExpenseDuplicates.OfEntriesAsync(
             db, rows.Select(row => row.Entry), new AccountingOptions().ExpenseMatchDays, cancellationToken);
+        List<LedgerEntry> protocol = [.. rows.Select(row => row.Entry).Where(e => e.Category == DeductibilityService.ProtocolCategory)];
+        IReadOnlyDictionary<Guid, Guid> noteOf = await ExpenseNotes.OfReceiptsAsync(db, protocol.Select(e => e.SourceDocumentId).OfType<Guid>(), cancellationToken);
+        IReadOnlyDictionary<Guid, decimal> limited = await FiscalRegister.ProtocolLimit.InRefAsync(db, protocol, cancellationToken);
         List<LedgerEntryDto> items = [.. rows.Select(row => Dto(row.Entry, row.RowVersion, sources) with
         {
+            RefDeductibleAmount = limited.TryGetValue(row.Entry.Id, out decimal inRef) ? inRef : RefDeductible(row.Entry),
+            NoteDocumentId = row.Entry.SourceDocumentId is { } receipt && noteOf.TryGetValue(receipt, out Guid note) ? note : null,
             ReviewReason = reviews.GetValueOrDefault(row.Entry.Id),
             Duplicate = duplicates.GetValueOrDefault(row.Entry.Id),
         })];

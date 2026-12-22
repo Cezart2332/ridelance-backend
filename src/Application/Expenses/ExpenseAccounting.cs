@@ -16,12 +16,13 @@ using SharedKernel;
 
 namespace Application.Expenses;
 
-public sealed record ExpenseCategoryChoice(string Category, string Label, decimal? Percent);
+public sealed record ExpenseCategoryChoice(string Category, string Label, decimal? Percent, bool AnnualLimit = false);
 public sealed record ExpenseBankChoice(Guid Id, DateOnly Date, decimal Amount, string Description);
 public sealed record ExpenseSuggestion(string? SupplierName, DateOnly? Date, decimal? Total, decimal? Vat,
     string? DocumentType, string? Category, string? Number, decimal PersonalAmount, string? Currency,
     bool Ready, IReadOnlyList<ExpenseCategoryChoice> Categories, IReadOnlyList<ExpenseBankChoice> Payments,
-    Guid? LedgerEntryId, string? PaymentMethod, DateOnly? PaymentDate, DuplicateOf? Duplicate = null);
+    Guid? LedgerEntryId, string? PaymentMethod, DateOnly? PaymentDate, DuplicateOf? Duplicate = null,
+    bool IsNote = false, IReadOnlyList<NoteReceipt>? Receipts = null, Guid? AnnexOfDocumentId = null, Guid? NoteDocumentId = null);
 public sealed record GetExpenseSuggestionQuery(Guid PfaId, Guid ExpenseId, decimal? Total = null) : IQuery<ExpenseSuggestion>;
 
 internal sealed class GetExpenseSuggestionQueryHandler(IApplicationDbContext db, IUserContext user,
@@ -100,7 +101,7 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         {
             var preview = new LedgerEntry { Date = at, TransactionType = LedgerTransactionType.Expense, Category = r.Category, Amount = -1 };
             DeductibilityService.Resolve(preview, rules);
-            return new ExpenseCategoryChoice(r.Category, r.Label, preview.DeductiblePercent);
+            return new ExpenseCategoryChoice(r.Category, r.Label, preview.DeductiblePercent, preview.DeductibilityType == DeductibilityType.AnnualLimit);
         }).ToList();
         ExpenseDocument? document = await db.ExpenseDocuments.AsNoTracking().SingleOrDefaultAsync(e => e.DocumentId == expense.DocumentId && e.PfaRegistrationId == expense.PfaRegistrationId, cancellationToken);
         LedgerEntry? entry = document?.LedgerEntryId is {} id ? await db.LedgerEntries.AsNoTracking().SingleOrDefaultAsync(e => e.Id == id && e.PfaRegistrationId == expense.PfaRegistrationId, cancellationToken) : null;
@@ -113,10 +114,20 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         payments = payments.Where(p => !closed.Contains(LedgerSupport.PeriodOf(p.Date))).ToList();
         (_, IReadOnlyDictionary<Guid, DuplicateOf> duplicates) = await ExpenseDuplicates.OfDocumentsAsync(
             db, expense.PfaRegistrationId, new AccountingOptions().ExpenseMatchDays, cancellationToken);
+        List<ExpenseDuplicates.Facts> facts = await ExpenseDuplicates.FactsAsync(db, expense.PfaRegistrationId, cancellationToken);
+        ExpenseDuplicates.Facts? own = facts.Find(f => f.DocumentId == expense.DocumentId);
+        bool isNote = own?.IsNote ?? ExpenseNotes.IsNote(expense, Read(ExpenseNotes.TypeField));
+        IReadOnlyList<NoteReceipt>? receipts = own is { IsNote: true, AnnexOf: null }
+            ? ExpenseNotes.ReceiptsFor(own, facts, await ExpenseNotes.PaymentsAsync(db, expense.PfaRegistrationId, facts.Select(f => f.DocumentId), cancellationToken))
+            : null;
+        Guid? note = facts.Find(f => f.AnnexOf == expense.DocumentId)?.DocumentId;
+
+        // Masa cu nota ei e pentru activitate: mâncarea de pe bon nu mai e „articol personal”.
+        decimal personal = entry?.PersonalAmount ?? (note is null ? MoneyParser.Parse(Read("personal_amount")) ?? 0 : 0);
         return new(supplier, date, total, expense.VatAmount ?? MoneyParser.Parse(Read("vat_amount")), expense.DocumentTypeLabel ?? Read("document_type"),
-            entry?.Category ?? category, document?.Number ?? Read("document_number"), entry?.PersonalAmount ?? MoneyParser.Parse(Read("personal_amount")) ?? 0,
+            entry?.Category ?? category, document?.Number ?? Read("document_number"), personal,
             Read("currency") ?? expense.Currency, fields.Count > 0, choices, payments, entry?.Id, entry?.PaymentMethod.ToString(), entry?.Date,
-            duplicates.GetValueOrDefault(expense.DocumentId));
+            duplicates.GetValueOrDefault(expense.DocumentId), isNote, receipts, expense.AnnexOfDocumentId, note);
     }
 
     private static string? LegacyCategory(string text)
@@ -204,6 +215,12 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
     public async Task<Result> SavePaymentAsync(DeductibleExpense expense, string? method, DateOnly? paidOn,
         Guid? bankId, string? category, decimal personal, string? number, string? reason, bool approve, CancellationToken cancellationToken)
     {
+        Dictionary<string, string?> fields = await FieldsAsync(expense.DocumentId, cancellationToken);
+        if (ExpenseNotes.IsNote(expense, fields.GetValueOrDefault(ExpenseNotes.TypeField)))
+        {
+            return Result.Failure(ExpenseNoteErrors.NotAPayment);
+        }
+
         ExpenseDocument? existing = await db.ExpenseDocuments.SingleOrDefaultAsync(d => d.PfaRegistrationId == expense.PfaRegistrationId && d.DocumentId == expense.DocumentId, cancellationToken);
         LedgerEntry? entry = existing?.LedgerEntryId is {} entryId ? await db.LedgerEntries.SingleOrDefaultAsync(e => e.Id == entryId && e.PfaRegistrationId == expense.PfaRegistrationId, cancellationToken) : null;
         if (entry != null)
@@ -251,7 +268,6 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
             return writable;
         }
 
-        Dictionary<string, string?> fields = await FieldsAsync(expense.DocumentId, cancellationToken);
         string? supplierCui = fields.GetValueOrDefault("supplier_cui");
         string? buyerCui = fields.GetValueOrDefault("beneficiary_cui");
         number ??= fields.GetValueOrDefault("document_number");
@@ -395,7 +411,8 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         existing.Date = expense.ExpenseDate; existing.Total = expense.AmountRon; existing.Merchant = expense.SupplierName;
         existing.MerchantCui = supplierCui; existing.BeneficiaryCui = buyerCui; existing.Number = number; existing.LedgerEntryId = entry.Id;
         expense.CatalogCategory = category!;
-        expense.DeductibleLabel = entry.DeductiblePercent is {} percent ? $"{percent:0.##}%" : "Verificare / amortizare";
+        string percentage = entry.DeductiblePercent is {} percent ? $"{percent:0.##}%" : "Verificare / amortizare";
+        expense.DeductibleLabel = entry.DeductibilityType == DeductibilityType.AnnualLimit ? "Max. 2% pe an" : percentage;
         AccountingAudit.Record(db, expense.PfaRegistrationId, nameof(LedgerEntry), entry.Id, "UPDATE", before,
             new { entry.Amount, entry.Date, entry.Category, entry.PersonalAmount, entry.SourceDocumentId }, reason ?? "Cheltuială și plată confirmate", user.UserId);
         return Result.Success();

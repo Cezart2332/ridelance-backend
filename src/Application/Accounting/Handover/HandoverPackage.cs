@@ -217,6 +217,10 @@ internal sealed class RunHandoverPackageCommandHandler(
             .Where(d => d.PfaRegistrationId == pfaId && (d.Date == null ? d.UploadedAtUtc.Year == year : d.Date.Value.Year == year))
             .Select(d => d.DocumentId)
             .ToListAsync(cancellationToken);
+        expenses.AddRange(await db.DeductibleExpenses.AsNoTracking()
+            .Where(e => e.PfaRegistrationId == pfaId && e.AnnexOfDocumentId != null && expenses.Contains(e.AnnexOfDocumentId.Value))
+            .Select(e => e.DocumentId)
+            .ToListAsync(cancellationToken));
         var zReports = await db.ZReports.AsNoTracking()
             .Where(z => z.PfaRegistrationId == pfaId && z.Date.Year == year && z.DocumentId != null)
             .Select(z => new { z.DocumentId, z.ZNumber })
