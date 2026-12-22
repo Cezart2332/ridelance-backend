@@ -155,6 +155,8 @@ public sealed class ApplicationDbContext(
     public DbSet<UberPayment> UberPayments { get; set; }
     public DbSet<Domain.Eldrive.EldriveInvite> EldriveInvites { get; set; }
     public DbSet<Domain.Referrals.ReferralInvitation> ReferralInvitations { get; set; }
+    public DbSet<Domain.DeveloperRewards.DeveloperRewardPayout> DeveloperRewardPayouts { get; set; }
+    public DbSet<Domain.DeveloperRewards.DeveloperRewardPayoutItem> DeveloperRewardPayoutItems { get; set; }
     public DbSet<Domain.Accounting.LedgerMatchProposal> LedgerMatchProposals { get; set; }
     public DbSet<Domain.Accounting.FiscalReceipt> FiscalReceipts { get; set; }
     public DbSet<Domain.Accounting.AccountingPeriodSnapshot> AccountingPeriodSnapshots { get; set; }

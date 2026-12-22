@@ -39,7 +39,8 @@ internal sealed class PermissionProvider(IApplicationDbContext context)
                 Permissions.ManageTaxParameters,
                 Permissions.ManageAccounting,
                 Permissions.DeleteAccountingDocuments,
-                Permissions.ManageAnaf
+                Permissions.ManageAnaf,
+                Permissions.ManageDeveloperRewards
             ],
             UserRole.Contabil =>
             [
@@ -108,4 +109,7 @@ public static class Permissions
 
     /// <summary>Conexiunea ANAF (OAuth cu certificatul împuternicitului) și conectarea clienților la e-Factura: doar ADMIN.</summary>
     public const string ManageAnaf = "anaf:manage";
+
+    /// <summary>Recompensa developerului: calculul, data înțelegerii și evidența plăților. Doar ADMIN.</summary>
+    public const string ManageDeveloperRewards = "developer_rewards:manage";
 }

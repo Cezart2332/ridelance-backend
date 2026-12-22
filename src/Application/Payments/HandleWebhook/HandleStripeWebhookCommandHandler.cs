@@ -283,6 +283,7 @@ internal sealed class HandleStripeWebhookCommandHandler(
                 Status = PaymentStatus.Succeeded,
                 AmountBani = session.AmountTotal ?? 0,
                 Description = $"RIDElance {plan} — {CycleLabel(cycle)}",
+                SubscriptionMonths = MonthsOf(cycle),
                 StripePaymentId = session.PaymentIntentId,
                 StripeSessionId = session.Id,
                 CreatedAtUtc = DateTime.UtcNow,
@@ -663,6 +664,7 @@ internal sealed class HandleStripeWebhookCommandHandler(
             Status = PaymentStatus.Succeeded,
             AmountBani = invoice.AmountPaid,
             Description = $"RIDElance {sub.Plan} — {CycleLabel(sub.BillingCycle)}",
+            SubscriptionMonths = MonthsOf(sub.BillingCycle),
             StripePaymentId = invoice.Id,
             CreatedAtUtc = DateTime.UtcNow,
         };
@@ -930,6 +932,8 @@ internal sealed class HandleStripeWebhookCommandHandler(
     /// <summary>Cum se numește ciclul pe factură și în emailul de confirmare.</summary>
     private static string CycleLabel(SubscriptionBillingCycle cycle) =>
         cycle == SubscriptionBillingCycle.Annual ? "abonament anual" : "abonament lunar";
+
+    private static int MonthsOf(SubscriptionBillingCycle cycle) => cycle == SubscriptionBillingCycle.Annual ? 12 : 1;
 
     /// <summary>
     /// Ciclul din metadata sesiunii („plan:solo|cycle:Annual”). Lipsa lui înseamnă lunar: așa

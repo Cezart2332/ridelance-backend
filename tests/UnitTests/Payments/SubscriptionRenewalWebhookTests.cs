@@ -41,6 +41,7 @@ public sealed class SubscriptionRenewalWebhookTests
         PaymentRecord record = await db.PaymentRecords.SingleAsync();
         record.AmountBani.ShouldBe(39900);
         record.StripePaymentId.ShouldBe("in_renewal");
+        record.SubscriptionMonths.ShouldBe(1);
         record.Status.ShouldBe(PaymentStatus.Succeeded);
         subscription.NextBillingDateUtc.ShouldBe(PeriodEnd);
         (await db.Notifications.SingleAsync()).Text.ShouldBe("Plată confirmată: abonament PFA Full, lunar (399,00 lei).");
@@ -141,6 +142,7 @@ public sealed class SubscriptionRenewalWebhookTests
         (await Handler(db, stripe).Handle(new("payload", "signature"), default)).IsSuccess.ShouldBeTrue();
 
         subscription.StripeSubscriptionId.ShouldBe("sub_monthly_new");
+        (await db.PaymentRecords.SingleAsync()).SubscriptionMonths.ShouldBe(1);
         ((StripeProxy)(object)stripe).Cancelled.ShouldBe(["sub_weekly_old"]);
         (await db.Notifications.SingleAsync()).Text.ShouldBe("Plată confirmată: abonament PFA Full, lunar (399,00 lei).");
     }

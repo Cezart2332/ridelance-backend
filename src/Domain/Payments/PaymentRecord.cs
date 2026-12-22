@@ -33,6 +33,12 @@ public sealed class PaymentRecord : Entity
     /// </summary>
     public Guid? PfaRegistrationId { get; set; }
 
+    /// <summary>
+    /// Câte luni de abonament RIDElance plătește: 1 sau 12. Null la orice altceva (avans, servicii, anunțuri
+    /// de mașini), deci tot de aici se știe că o încasare e a abonamentului, nu din descriere.
+    /// </summary>
+    public int? SubscriptionMonths { get; set; }
+
     /// <summary>Factura Stripe (in_xxx) a unei încasări de abonament, reușite sau nu.</summary>
     public string? StripeInvoiceId { get; set; }
 

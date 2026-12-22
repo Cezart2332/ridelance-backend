@@ -149,6 +149,8 @@ public interface IApplicationDbContext
     DbSet<UberPayment> UberPayments { get; }
     DbSet<Domain.Eldrive.EldriveInvite> EldriveInvites { get; }
     DbSet<Domain.Referrals.ReferralInvitation> ReferralInvitations { get; }
+    DbSet<Domain.DeveloperRewards.DeveloperRewardPayout> DeveloperRewardPayouts { get; }
+    DbSet<Domain.DeveloperRewards.DeveloperRewardPayoutItem> DeveloperRewardPayoutItems { get; }
     DbSet<Domain.Accounting.LedgerMatchProposal> LedgerMatchProposals { get; }
     DbSet<Domain.Accounting.FiscalReceipt> FiscalReceipts { get; }
     DbSet<Domain.Accounting.AccountingPeriodSnapshot> AccountingPeriodSnapshots { get; }
