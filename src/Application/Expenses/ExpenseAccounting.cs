@@ -22,7 +22,7 @@ public sealed record ExpenseSuggestion(string? SupplierName, DateOnly? Date, dec
     string? DocumentType, string? Category, string? Number, decimal PersonalAmount, string? Currency,
     bool Ready, IReadOnlyList<ExpenseCategoryChoice> Categories, IReadOnlyList<ExpenseBankChoice> Payments,
     Guid? LedgerEntryId, string? PaymentMethod, DateOnly? PaymentDate, DuplicateOf? Duplicate = null,
-    bool IsNote = false, IReadOnlyList<NoteReceipt>? Receipts = null, Guid? AnnexOfDocumentId = null, Guid? NoteDocumentId = null);
+    bool IsNote = false, IReadOnlyList<NoteReceipt>? Receipts = null, Guid? AnnexOfDocumentId = null, Guid? NoteDocumentId = null, bool AutoLinked = false);
 public sealed record GetExpenseSuggestionQuery(Guid PfaId, Guid ExpenseId, decimal? Total = null) : IQuery<ExpenseSuggestion>;
 
 internal sealed class GetExpenseSuggestionQueryHandler(IApplicationDbContext db, IUserContext user,
@@ -123,11 +123,19 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
         Guid? note = facts.Find(f => f.AnnexOf == expense.DocumentId)?.DocumentId;
 
         // Masa cu nota ei e pentru activitate: mâncarea de pe bon nu mai e „articol personal”.
-        decimal personal = entry?.PersonalAmount ?? (note is null ? MoneyParser.Parse(Read("personal_amount")) ?? 0 : 0);
+        decimal personal = entry?.PersonalAmount ?? (note is null ? document?.PersonalAmount : null) ?? (note is null ? MoneyParser.Parse(Read("personal_amount")) ?? 0 : 0);
+        // Bonul în așteptare rămâne „card”; la cel neconfirmat, propunerea e ce scrie pe el.
+        string? payment = (document is null ? ExpenseUploads.PaymentOn(Read(ExpenseUploads.PaymentField)) : document.PaymentOnReceipt) switch
+        {
+            ExpenseUploads.Card => nameof(PaymentMethod.Bank),
+            ExpenseUploads.Cash => nameof(PaymentMethod.Cash),
+            _ => null,
+        };
         return new(supplier, date, total, expense.VatAmount ?? MoneyParser.Parse(Read("vat_amount")), expense.DocumentTypeLabel ?? Read("document_type"),
             entry?.Category ?? category, document?.Number ?? Read("document_number"), personal,
-            Read("currency") ?? expense.Currency, fields.Count > 0, choices, payments, entry?.Id, entry?.PaymentMethod.ToString(), entry?.Date,
-            duplicates.GetValueOrDefault(expense.DocumentId), isNote, receipts, expense.AnnexOfDocumentId, note);
+            Read("currency") ?? expense.Currency, fields.Count > 0, choices, payments, entry?.Id, entry?.PaymentMethod.ToString() ?? payment, entry?.Date,
+            duplicates.GetValueOrDefault(expense.DocumentId), isNote, receipts, expense.AnnexOfDocumentId, note,
+            entry is not null && await ExpenseUploads.OnlyAutoLinkedAsync(db, entry, cancellationToken));
     }
 
     private static string? LegacyCategory(string text)
@@ -231,7 +239,13 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
                 return editable;
             }
 
-            if (string.IsNullOrWhiteSpace(reason))
+            // Plata s-a legat singură cât timp formularul era deschis: e aceeași plată.
+            if (method == "Bank" && bankId is null && entry.BankTransactionId != null)
+            {
+                (bankId, paidOn) = (entry.Id, entry.Date);
+            }
+
+            if (string.IsNullOrWhiteSpace(reason) && !await ExpenseUploads.OnlyAutoLinkedAsync(db, entry, cancellationToken))
             {
                 return Result.Failure(AccountingErrors.ReasonRequired);
             }
@@ -249,8 +263,23 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
                 return Result.Failure(Error.Problem("Expense.PaymentExists", "Există deja o plată. Corectează plata din Încasări și plăți, cu motiv."));
             }
 
+            existing?.PaymentOnReceipt = null;
+
             return Result.Success();
         }
+
+        // Plata cu cardul n-a apărut încă în extras: documentul o așteaptă, nu se inventează nimic în registru.
+        bool waiting = method == "Bank" && bankId is null && entry is null;
+        if (waiting)
+        {
+            if (await Payments.PlanAccess.ManagesOwnBooksAsync(db, expense.UserId, cancellationToken))
+            {
+                return Result.Failure(Error.Problem("Expense.OwnBooks", "Trece plata cu cardul din Registre: la PFAlone registrele se completează de titular."));
+            }
+
+            paidOn = expense.ExpenseDate;
+        }
+
         if (method is not ("Cash" or "Bank") || paidOn == null || expense.ExpenseDate == null || expense.AmountRon is not > 0 ||
             personal < 0 || personal > expense.AmountRon || paidOn < expense.ExpenseDate)
         {
@@ -297,6 +326,10 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
                 if (paid.Count == 1)
                 {
                     entry = paid[0];
+                    if (waiting)
+                    {
+                        (waiting, bankId, paidOn) = (false, entry.Id, entry.Date);
+                    }
                 }
                 else if (paid.Count > 1 || invoice.PaidAmount > 0)
                 {
@@ -312,6 +345,19 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
                 return Result.Failure(Error.Problem("Expense.Duplicate", "Acest document justifică deja o plată. Deschide înregistrarea existentă; nu îl înregistra din nou."));
             }
         }
+        if (waiting)
+        {
+            existing = Kept(existing, expense, supplierCui, buyerCui, number);
+            (existing.PaymentOnReceipt, existing.PersonalAmount) = (ExpenseUploads.Card, personal);
+            expense.CatalogCategory = category!;
+            var preview = new LedgerEntry { Date = paidOn.Value, TransactionType = LedgerTransactionType.Expense, Category = category, Amount = -1 };
+            DeductibilityService.Resolve(preview, rules);
+            expense.DeductibleLabel = ExpenseUploads.Deductible(preview);
+            AccountingAudit.Record(db, expense.PfaRegistrationId, nameof(ExpenseDocument), existing.Id, "AWAIT_PAYMENT", null,
+                new { existing.Date, existing.Total, category, personal }, "Plată cu cardul: documentul așteaptă tranzacția din bancă.", user.UserId);
+            return Result.Success();
+        }
+
         if (entry != null)
         {
             Result editable = await UpdateLedgerEntryCommandHandler.EnsureEditableAsync(db, entry, cancellationToken);
@@ -403,18 +449,45 @@ internal sealed class ExpenseAccountingService(IApplicationDbContext db, IUserCo
             return validEntry;
         }
 
+        existing = Kept(existing, expense, supplierCui, buyerCui, number);
+        existing.LedgerEntryId = entry.Id;
+        if (method == "Cash" && existing.PaymentOnReceipt == ExpenseUploads.Card)
+        {
+            existing.PaymentOnReceipt = null;
+        }
+
+        expense.CatalogCategory = category!;
+        expense.DeductibleLabel = ExpenseUploads.Deductible(entry);
+        AccountingAudit.Record(db, expense.PfaRegistrationId, nameof(LedgerEntry), entry.Id, "UPDATE", before,
+            new { entry.Amount, entry.Date, entry.Category, entry.PersonalAmount, entry.SourceDocumentId }, reason ?? "Cheltuială și plată confirmate", user.UserId);
+        return Result.Success();
+    }
+
+    /// <summary>Documentul cheltuielii, cu datele confirmate de om.</summary>
+    private ExpenseDocument Kept(ExpenseDocument? existing, DeductibleExpense expense, string? supplierCui, string? buyerCui, string? number)
+    {
         if (existing == null)
         {
             existing = new ExpenseDocument { Id = Guid.NewGuid(), PfaRegistrationId = expense.PfaRegistrationId, DocumentId = expense.DocumentId, UploadedByUserId = user.UserId };
             db.ExpenseDocuments.Add(existing);
         }
-        existing.Date = expense.ExpenseDate; existing.Total = expense.AmountRon; existing.Merchant = expense.SupplierName;
-        existing.MerchantCui = supplierCui; existing.BeneficiaryCui = buyerCui; existing.Number = number; existing.LedgerEntryId = entry.Id;
-        expense.CatalogCategory = category!;
-        string percentage = entry.DeductiblePercent is {} percent ? $"{percent:0.##}%" : "Verificare / amortizare";
-        expense.DeductibleLabel = entry.DeductibilityType == DeductibilityType.AnnualLimit ? "Max. 2% pe an" : percentage;
-        AccountingAudit.Record(db, expense.PfaRegistrationId, nameof(LedgerEntry), entry.Id, "UPDATE", before,
-            new { entry.Amount, entry.Date, entry.Category, entry.PersonalAmount, entry.SourceDocumentId }, reason ?? "Cheltuială și plată confirmate", user.UserId);
-        return Result.Success();
+
+        existing.Date = expense.ExpenseDate;
+        existing.Total = expense.AmountRon;
+        existing.Merchant = expense.SupplierName;
+        existing.MerchantCui = supplierCui;
+        existing.BeneficiaryCui = buyerCui;
+        existing.Number = number;
+        return existing;
+    }
+
+    /// <summary>Documentul abia salvat își caută plata în extrasul deja importat. True = are plată.</summary>
+    public async Task<bool> MatchAsync(DeductibleExpense expense, CancellationToken cancellationToken)
+    {
+        LedgerRules rules = await LedgerSupport.RulesAsync(db, expense.PfaRegistrationId, cancellationToken);
+        await DocumentPayments.LinkAsync(db, expense.PfaRegistrationId, await LedgerSupport.ClosedPeriodsAsync(db, expense.PfaRegistrationId, cancellationToken),
+            rules, new AccountingOptions().ExpenseMatchDays, user.UserId, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        return await db.LedgerEntries.AnyAsync(e => e.PfaRegistrationId == expense.PfaRegistrationId && e.SourceDocumentId == expense.DocumentId, cancellationToken);
     }
 }

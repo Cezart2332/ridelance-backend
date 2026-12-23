@@ -180,6 +180,9 @@ public sealed class ExpenseDocument : Entity, IAccountingRecord
     /// <summary>Ce scrie pe bon despre plată: <c>CARD</c> sau <c>NUMERAR</c>; null dacă nu scrie.</summary>
     public string? PaymentOnReceipt { get; set; }
 
+    /// <summary>Partea personală confirmată de om, păstrată cât documentul își așteaptă plata; null = din linii.</summary>
+    public decimal? PersonalAmount { get; set; }
+
     /// <summary>SHA-256 al fișierului: același fișier încărcat a doua oară e același document.</summary>
     public string? ContentSha256 { get; set; }
 

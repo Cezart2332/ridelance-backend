@@ -65,8 +65,9 @@ public sealed partial class LedgerTests
     [Fact]
     public async Task A_linked_receipt_moves_the_payment_to_linked()
     {
+        // Alt nume în extras decât pe bon: nu se leagă singur, alege omul.
         DeductibleExpense expense = UploadedExpense();
-        Transaction(-320m, "OMV PETROM", "Plată card", ExpenseDay);
+        Transaction(-320m, "STATIA 12 BUCURESTI", "Plată card", ExpenseDay);
         await Import();
         Guid payment = (await View(LedgerView.Unlinked)).ShouldHaveSingleItem().Id;
 

@@ -76,7 +76,8 @@ internal sealed class UpdateDeductibleExpenseCommandValidator : AbstractValidato
 internal sealed class UpdateDeductibleExpenseCommandHandler(
     IApplicationDbContext context,
     IUserContext userContext,
-    ExpenseAccountingService accounting)
+    ExpenseAccountingService accounting,
+    Application.Abstractions.Services.ILedgerRefresh? refresh = null)
     : ICommandHandler<UpdateDeductibleExpenseCommand, DeductibleExpenseResponse>
 {
     public async Task<Result<DeductibleExpenseResponse>> Handle(
@@ -175,6 +176,12 @@ internal sealed class UpdateDeductibleExpenseCommandHandler(
 
         await context.SaveChangesAsync(cancellationToken);
 
+        bool awaiting = command is { Confirm: true, PaymentMethod: "Bank", LedgerEntryId: null } && !await accounting.MatchAsync(expense, cancellationToken);
+        if (awaiting)
+        {
+            refresh?.Request(pfa.Id);
+        }
+
         Document? document = await context.Documents
             .AsNoTracking()
             .SingleOrDefaultAsync(d => d.Id == expense.DocumentId, cancellationToken);
@@ -193,6 +200,7 @@ internal sealed class UpdateDeductibleExpenseCommandHandler(
             DeductibleAmount = savedPayment?.ReconciliationStatus is Domain.Accounting.ReconciliationStatus.Matched or Domain.Accounting.ReconciliationStatus.Partial ? savedPayment.DeductibleAmount : null,
             PaymentMethod = savedPayment?.PaymentMethod.ToString(),
             PaymentDate = savedPayment?.Date,
+            AwaitingPayment = awaiting,
         };
     }
 }

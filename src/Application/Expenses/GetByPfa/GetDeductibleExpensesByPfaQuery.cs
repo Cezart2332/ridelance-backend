@@ -101,7 +101,8 @@ internal sealed class GetDeductibleExpensesByPfaQueryHandler(
                 false,
                 e.AnnexOfDocumentId,
                 null,
-                null))
+                null,
+                false))
             .ToListAsync(cancellationToken);
 
         var documentIds = items.Select(i => i.DocumentId).ToList();
@@ -118,6 +119,10 @@ internal sealed class GetDeductibleExpensesByPfaQueryHandler(
         List<Domain.Accounting.LedgerEntry> receiptPayments = facts.Any(f => f is { IsNote: true, AnnexOf: null })
             ? await Accounting.Ledger.ExpenseNotes.PaymentsAsync(context, pfa.Id, facts.Select(f => f.DocumentId), cancellationToken)
             : [];
+        HashSet<Guid> awaiting = [.. await context.ExpenseDocuments.AsNoTracking()
+            .Where(d => d.PfaRegistrationId == pfa.Id && d.LedgerEntryId == null && d.PaymentOnReceipt == Accounting.Ledger.ExpenseUploads.Card && documentIds.Contains(d.DocumentId))
+            .Select(d => d.DocumentId)
+            .ToListAsync(cancellationToken)];
         IReadOnlyDictionary<Guid, decimal> limited = await Accounting.FiscalRegister.ProtocolLimit.InRefAsync(context, payments, cancellationToken);
         return items.Select(item =>
         {
@@ -134,6 +139,7 @@ internal sealed class GetDeductibleExpensesByPfaQueryHandler(
                 Duplicate = duplicates.GetValueOrDefault(item.DocumentId),
                 IsNote = fact?.IsNote ?? item.AnnexOfDocumentId is not null,
                 Receipts = fact is { IsNote: true, AnnexOf: null } ? Accounting.Ledger.ExpenseNotes.ReceiptsFor(fact, facts, receiptPayments) : null,
+                AwaitingPayment = entry is null && awaiting.Contains(item.DocumentId),
                 NoteDocumentId = facts.FirstOrDefault(f => f.AnnexOf == item.DocumentId)?.DocumentId,
             };
         }).ToList();

@@ -348,8 +348,9 @@ public sealed partial class LedgerTests
     [Fact]
     public async Task LinkingABankPayment_ExplainsRefusals_AndAcceptsUnclassifiedPayments()
     {
+        // Alt nume în extras decât pe bon: nu se leagă singur, alege omul.
         DeductibleExpense expense = UploadedExpense();
-        Transaction(-320m, "OMV PETROM", "Plată card", ExpenseDay);
+        Transaction(-320m, "STATIA 12 BUCURESTI", "Plată card", ExpenseDay);
         await Import();
         LedgerEntry bank = await _db.LedgerEntries.SingleAsync();
         (await ReviewExpense(expense, "Bank", bank.Id, amount: 300m)).Error.Description.ShouldBe("Totalul documentului (300,00 lei) nu e suma plății (320,00 lei).");

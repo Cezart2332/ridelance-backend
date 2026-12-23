@@ -9,12 +9,12 @@ using SharedKernel;
 namespace Infrastructure.BackgroundJobs;
 
 /// <summary>
-/// Importul zilnic al ledger-ului (spec contabilitate B6): bancă, Uber/Bolt și Oblio pentru toate
-/// PFA-urile active în luna curentă. Importatorii sunt idempotenți, deci o rulare în plus nu strică.
+/// Importul ledger-ului la 12 ore (spec contabilitate B6): bancă, Uber/Bolt și Oblio pentru toate
+/// PFA-urile active în luna curentă, apoi bonurile încărcate se leagă de plățile lor din bancă. Importatorii sunt idempotenți, deci o rulare în plus nu strică.
 /// </summary>
 internal sealed class LedgerImportJob(IServiceScopeFactory scopeFactory, ILogger<LedgerImportJob> logger) : BackgroundService
 {
-    private static readonly TimeSpan Interval = TimeSpan.FromHours(24);
+    private static readonly TimeSpan Interval = TimeSpan.FromHours(12);
 
     /// <summary>Pornirea aplicației nu așteaptă importul.</summary>
     private static readonly TimeSpan StartDelay = TimeSpan.FromMinutes(2);

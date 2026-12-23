@@ -94,9 +94,12 @@ internal static class LedgerConsistency
             .ToListAsync(cancellationToken);
         violations.AddRange(shared.Select(s => $"Același document justifică {s.Count} plăți ({Lei(s.Amount)}, {Day(s.Date)})."));
 
+        // Bonul plătit cu cardul își așteaptă tranzacția; întrebarea apare abia după zilele de așteptare.
+        DateOnly waited = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-context.Options.UnpaidDocumentDays);
         List<string> closed = [.. context.ClosedPeriods];
         int unpaid = (await db.ExpenseDocuments.AsNoTracking()
-                .Where(d => d.PfaRegistrationId == context.PfaId && d.LedgerEntryId == null && d.Date >= from && d.Date <= to && d.Total > 0)
+                .Where(d => d.PfaRegistrationId == context.PfaId && d.LedgerEntryId == null && d.Date >= from && d.Date <= to && d.Total > 0 &&
+                            (d.PaymentOnReceipt != ExpenseUploads.Card || d.Date <= waited))
                 .InUse(db)
                 .Select(d => d.Date!.Value)
                 .ToListAsync(cancellationToken))

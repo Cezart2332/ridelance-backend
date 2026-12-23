@@ -6,6 +6,7 @@ using Application.Abstractions.Messaging;
 using Application.Accounting.Contracts;
 using Application.Accounting.Documents;
 using Domain.Accounting;
+using Domain.Expenses;
 using Domain.PfaRegistrations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -152,7 +153,7 @@ internal sealed class ConfirmExpenseDocumentCommandHandler(IApplicationDbContext
         string? pfaCui = await db.PfaRegistrations.Where(p => p.Id == command.PfaId).Select(p => p.Cui).SingleOrDefaultAsync(cancellationToken);
         LedgerRules rules = await LedgerSupport.RulesAsync(db, command.PfaId, cancellationToken);
         IReadOnlyList<ExpenseLineDto> lines = AccountingJson.Deserialize<List<ExpenseLineDto>>(document.LinesJson, []) ?? [];
-        decimal personal = LedgerInvariants.Round(command.PersonalAmount ?? ReceiptSplit.PersonalAmount(lines, total));
+        decimal personal = LedgerInvariants.Round(command.PersonalAmount ?? document.PersonalAmount ?? ReceiptSplit.PersonalAmount(lines, total));
 
         LedgerEntry entry;
         if (command.Payment == ExpensePaymentChoice.Bank)
@@ -186,7 +187,9 @@ internal sealed class ConfirmExpenseDocumentCommandHandler(IApplicationDbContext
 
         entry.SourceDocumentId = document.DocumentId;
         entry.PersonalAmount = personal;
+        DeductibleExpense? sheet = await db.DeductibleExpenses.FirstOrDefaultAsync(e => e.PfaRegistrationId == command.PfaId && e.DocumentId == document.DocumentId, cancellationToken);
         entry.Category = command.Category
+            ?? (sheet is null ? null : await ExpenseUploads.CategoryAsync(db, sheet, document.Merchant, rules, cancellationToken))
             ?? entry.Category
             ?? DeductibilityService.Classify(rules.Categories, date, document.Merchant)?.Category;
         entry.ReconciliationStatus = ReceiptSplit.Confidence(document.BeneficiaryCui, pfaCui, entry.Category, document.MerchantCui);

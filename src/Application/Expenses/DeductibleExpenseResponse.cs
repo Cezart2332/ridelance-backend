@@ -46,4 +46,6 @@ public sealed record DeductibleExpenseResponse(
     /// <summary>Bonurile propuse pentru o notă nelegată.</summary>
     IReadOnlyList<NoteReceipt>? Receipts = null,
     /// <summary>Nota legată de acest bon.</summary>
-    Guid? NoteDocumentId = null);
+    Guid? NoteDocumentId = null,
+    /// <summary>Plătit cu cardul: așteaptă tranzacția din bancă și se leagă singur de ea.</summary>
+    bool AwaitingPayment = false);
