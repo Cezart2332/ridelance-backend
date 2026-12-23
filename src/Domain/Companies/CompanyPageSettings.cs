@@ -86,6 +86,15 @@ public sealed class CompanyPageContent
     public string? CoverageNote { get; set; }
 
     public List<CompanyPageFaq> Faq { get; set; } = [];
+
+    /// <summary>Blocurile și stilul site-ului. <c>null</c> = aranjamentul clasic.</summary>
+    public CompanyPageSite? Site { get; set; }
+
+    /// <summary>
+    /// Biblioteca de fotografii a firmei. O ține serverul: editorul o citește, dar nu o poate trimite.
+    /// Nu se copiază în versiunea publicată.
+    /// </summary>
+    public List<string> Images { get; set; } = [];
 }
 
 /// <summary>Cheile de iconiță acceptate pentru avantaje.</summary>

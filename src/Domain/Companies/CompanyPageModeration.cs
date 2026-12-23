@@ -110,5 +110,8 @@ public static class CompanyPageSections
     public static readonly IReadOnlySet<string> Blockable = new HashSet<string>(StringComparer.Ordinal)
     {
         About, Highlights, Schedule, Faq, Location,
+
+        // Blocurile scrise liber se opresc pe tip.
+        "text", "galerie", "cifre", "pasi", "recenzii", "tarife", "banner",
     };
 }

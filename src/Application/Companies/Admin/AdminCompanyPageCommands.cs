@@ -171,16 +171,16 @@ internal sealed class EditCompanyPageAsAdminCommandHandler(IApplicationDbContext
             return Result.Failure<AdminCompanyPageDetail>(theme.Error);
         }
 
-        Result<CompanyPageContent> content = CompanyPageSanitizer.SanitizeContent(command.Content);
-        if (content.IsFailure)
-        {
-            return Result.Failure<AdminCompanyPageDetail>(content.Error);
-        }
-
         CompanyProfile? profile = await AdminCompanyPageStore.Find(context, command.ProfileId, cancellationToken);
         if (profile is null)
         {
             return AdminCompanyPageStore.NotFound();
+        }
+
+        Result<CompanyPageContent> content = CompanyPageSanitizer.SanitizeContent(command.Content, profile.PageContent);
+        if (content.IsFailure)
+        {
+            return Result.Failure<AdminCompanyPageDetail>(content.Error);
         }
 
         profile.Tagline = CompanyPageSanitizer.CleanText(command.Tagline, CompanyPageSanitizer.MaxTagline);

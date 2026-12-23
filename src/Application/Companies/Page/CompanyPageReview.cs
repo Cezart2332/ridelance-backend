@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Domain.Companies;
 
 namespace Application.Companies.Page;
@@ -30,7 +31,9 @@ internal static class CompanyPageReview
         profile.PageContent.Schedule.Count > 0 ||
         profile.PageContent.CoverageAreas.Count > 0 ||
         !string.IsNullOrWhiteSpace(profile.PageContent.CoverageNote) ||
-        profile.PageContent.Faq.Count > 0;
+        profile.PageContent.Faq.Count > 0 ||
+        // Un site construit bloc cu bloc e de văzut chiar dacă toate textele sunt din profil.
+        profile.PageContent.Site is { Blocks.Count: > 0 };
 
     /// <summary>Există o versiune aprobată, deci pagina publică are ce arăta.</summary>
     public static bool IsLive(CompanyProfile profile) => profile.PublishedPage.ApprovedAtUtc.HasValue;
@@ -167,12 +170,26 @@ internal static class CompanyPageReview
             Faq = profile.PageContent.Faq
                 .Select(f => new CompanyPageFaq { Question = f.Question, Answer = f.Answer })
                 .ToList(),
+            Site = Copy(profile.PageContent.Site),
         },
         PickupAddress = profile.PickupAddress,
         PickupLatitude = profile.PickupLatitude,
         PickupLongitude = profile.PickupLongitude,
         PickupNote = profile.PickupNote,
     };
+
+    /// <summary>Site-ul, fără blocurile ascunse de firmă: ce nu se vede nu se publică.</summary>
+    private static CompanyPageSite? Copy(CompanyPageSite? site)
+    {
+        if (site is null)
+        {
+            return null;
+        }
+
+        CompanyPageSite copy = JsonSerializer.Deserialize<CompanyPageSite>(JsonSerializer.Serialize(site))!;
+        copy.Blocks.RemoveAll(block => block.Hidden);
+        return copy;
+    }
 
     /// <summary>
     /// Păstrează doar id-urile de secțiune pe care le cunoaștem.

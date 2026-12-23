@@ -71,9 +71,14 @@ internal static partial class CompanyPageSanitizer
         return Result.Success(clean);
     }
 
-    public static Result<CompanyPageContent> SanitizeContent(CompanyPageContent? content)
+    /// <param name="content">Conținutul trimis de editor.</param>
+    /// <param name="current">
+    /// Ce e salvat acum. De aici vin biblioteca de fotografii și site-ul, când cererea nu-l conține: o
+    /// aplicație mai veche salvează textele fără să știe de blocuri și nu are voie să le șteargă.
+    /// </param>
+    public static Result<CompanyPageContent> SanitizeContent(CompanyPageContent? content, CompanyPageContent? current = null)
     {
-        var clean = new CompanyPageContent();
+        var clean = new CompanyPageContent { Site = current?.Site, Images = current?.Images ?? [] };
         if (content is null)
         {
             return Result.Success(clean);
@@ -145,6 +150,17 @@ internal static partial class CompanyPageSanitizer
 
         string note = Clean(content.CoverageNote, 400, allowNewLines: true);
         clean.CoverageNote = note.Length == 0 ? null : note;
+
+        if (content.Site is not null)
+        {
+            Result<CompanyPageSite> site = CompanySiteSanitizer.Sanitize(content.Site, clean.Images);
+            if (site.IsFailure)
+            {
+                return Result.Failure<CompanyPageContent>(site.Error);
+            }
+
+            clean.Site = site.Value;
+        }
 
         return Result.Success(clean);
     }

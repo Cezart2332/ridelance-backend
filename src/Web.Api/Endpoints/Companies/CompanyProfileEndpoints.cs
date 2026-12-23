@@ -2,6 +2,7 @@ using Application.Abstractions.Messaging;
 using Application.Abstractions.Services;
 using Application.Companies;
 using Application.Companies.Commands.CompanyCover;
+using Application.Companies.Commands.CompanyPageImages;
 using Application.Companies.Commands.CompanySignature;
 using Application.Companies.Commands.GenerateCompanyDescription;
 using Application.Companies.Commands.UpdateCompanyPage;
@@ -204,6 +205,38 @@ internal sealed class CompanyCover : IEndpoint
             Result result = await handler.Handle(new DeleteCompanyCoverCommand(), cancellationToken);
 
             return result.IsFailure ? CustomResults.Problem(result) : Results.NoContent();
+        })
+        .RequireAuthorization()
+        .WithTags(Tags.Companies);
+    }
+}
+
+/// <summary>Biblioteca de fotografii a site-ului. Ambele rute întorc lista de după modificare.</summary>
+internal sealed class CompanyPageImages : IEndpoint
+{
+    public void MapEndpoint(IEndpointRouteBuilder app)
+    {
+        app.MapPost("companies/profile/page/images", async (
+            IFormFile file,
+            ICommandHandler<UploadCompanyPageImageCommand, IReadOnlyList<string>> handler,
+            CancellationToken cancellationToken) =>
+        {
+            using Stream stream = file.OpenReadStream();
+            Result<IReadOnlyList<string>> result = await handler.Handle(
+                new UploadCompanyPageImageCommand(stream, file.ContentType), cancellationToken);
+            return result.IsFailure ? CustomResults.Problem(result) : Results.Ok(new { images = result.Value });
+        })
+        .RequireAuthorization()
+        .DisableAntiforgery()
+        .WithTags(Tags.Companies);
+
+        app.MapDelete("companies/profile/page/images", async (
+            string url,
+            ICommandHandler<DeleteCompanyPageImageCommand, IReadOnlyList<string>> handler,
+            CancellationToken cancellationToken) =>
+        {
+            Result<IReadOnlyList<string>> result = await handler.Handle(new DeleteCompanyPageImageCommand(url), cancellationToken);
+            return result.IsFailure ? CustomResults.Problem(result) : Results.Ok(new { images = result.Value });
         })
         .RequireAuthorization()
         .WithTags(Tags.Companies);

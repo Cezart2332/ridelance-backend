@@ -94,7 +94,12 @@ internal sealed class GetPublicCompanyQueryHandler(IApplicationDbContext context
             ? profile.PublishedPage
             : new CompanyPagePublication();
 
+        // Un text al cărui bloc a fost scos din pagină nu se mai vede, deci nici nu mai pleacă în răspuns.
         var blocked = profile.PageModeration.BlockedSections.ToHashSet(StringComparer.Ordinal);
+        if (published.Content.Site is { } site)
+        {
+            blocked.UnionWith(CompanyPageBlocks.Bound.Except(site.Blocks.Select(block => block.Type)));
+        }
 
         return Result.Success(new PublicCompanyDto(
             profile.LegalName,
@@ -152,6 +157,14 @@ internal sealed class GetPublicCompanyQueryHandler(IApplicationDbContext context
             CoverageAreas = schedule ? [] : content.CoverageAreas,
             CoverageNote = schedule ? null : content.CoverageNote,
             Faq = blocked.Contains(CompanyPageSections.Faq) ? [] : content.Faq,
+            Site = content.Site is null
+                ? null
+                : new CompanyPageSite
+                {
+                    Template = content.Site.Template,
+                    Style = content.Site.Style,
+                    Blocks = [.. content.Site.Blocks.Where(block => !blocked.Contains(block.Type))],
+                },
         };
     }
 }

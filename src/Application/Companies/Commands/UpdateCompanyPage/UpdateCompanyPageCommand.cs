@@ -46,12 +46,6 @@ internal sealed class UpdateCompanyPageCommandHandler(
             return Result.Failure<CompanyProfileDto>(theme.Error);
         }
 
-        Result<CompanyPageContent> content = CompanyPageSanitizer.SanitizeContent(command.Content);
-        if (content.IsFailure)
-        {
-            return Result.Failure<CompanyProfileDto>(content.Error);
-        }
-
         CompanyProfile? profile = await context.CompanyProfiles
             .SingleOrDefaultAsync(p => p.UserId == userContext.UserId, cancellationToken);
 
@@ -60,6 +54,12 @@ internal sealed class UpdateCompanyPageCommandHandler(
             return Result.Failure<CompanyProfileDto>(Error.Problem(
                 "CompanyPage.NoProfile",
                 "Salvează întâi datele firmei, apoi personalizează pagina."));
+        }
+
+        Result<CompanyPageContent> content = CompanyPageSanitizer.SanitizeContent(command.Content, profile.PageContent);
+        if (content.IsFailure)
+        {
+            return Result.Failure<CompanyProfileDto>(content.Error);
         }
 
         profile.Tagline = CompanyPageSanitizer.CleanText(command.Tagline, CompanyPageSanitizer.MaxTagline);
